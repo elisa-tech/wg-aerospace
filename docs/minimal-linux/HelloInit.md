@@ -85,7 +85,7 @@ Detailed explanations of kernel configuration symbols, build mechanics, and meas
 >     helloinit-step0
 > ```
 >
-> The mounted tree replaces the image's `/workspace/linux` and its build outputs, so run `kernel-sloc` from `PATH` there. Do not point two containers at the same mounted tree at the same time.
+> The mounted tree replaces the image's `/workspace/linux` and its build outputs, so run `kernel-sloc` from `PATH` there. Do not point two containers at the same mounted tree at the same time; see [Testing Steering Notes](./TestingSteeringNotes.md#1-how-to-use-these-notes).
 
 ## 3. Step 0: Minimal `tinyconfig` Baseline
 
@@ -233,7 +233,7 @@ Extract the normalized line list to host:
 docker run --rm helloinit-step2 cat /workspace/kcov-lines.txt > kcov-lines.txt
 ```
 
-> **Note on KCOV vs Whole-Kernel Coverage:** KCOV is task-scoped to the calling thread and measures only the syscall execution window (~276 lines for `socket()`). Whole-kernel structural coverage includes all processes, interrupts, and boot paths; it requires a broader multi-suite GCOV workload and is outside this PID 1 example.
+> **Note on KCOV vs Whole-Kernel Coverage:** KCOV is task-scoped to the calling thread and measures only the syscall execution window (~276 lines for `socket()`). Whole-kernel structural coverage is measured across all processes, interrupts, and boot paths in [the Maximizing Kernel Coverage example](./MaxCoverageMultiSuite.md).
 
 Detailed reachability breakdowns are recorded in [Section 7.4](#74-runtime-coverage-kcov-symbolized-reachability).
 
@@ -287,7 +287,7 @@ To ensure consistent comparison across tables, this walkthrough tracks three pri
 - **Compiled Source SLOC:** Total lines across all source files compiled into the build, derived from `compile_commands.json` (measured via `kernel-sloc kernel .`).
 - **KCOV-Instrumented Linked DWARF SLOC:** Total linked source lines with KCOV compiler trace callbacks enabled, providing the exact denominator for single-syscall reachability calculations.
 
-> **Note on Whole-Kernel GCOV Metrics:** Whole-kernel profiling metrics (such as GCOV executable source line unions and `.gcno` basic-block graph counters) measure execution across boot, interrupts, and multi-process test suites. These are not part of this PID 1 practice baseline.
+> **Note on Whole-Kernel GCOV Metrics:** Whole-kernel profiling metrics (such as GCOV executable source line unions and `.gcno` basic-block graph counters) measure execution across boot, interrupts, and multi-process test suites. These are not part of this PID 1 practice baseline; see [Maximizing Kernel Coverage](./MaxCoverageMultiSuite.md#6-measured-multi-stage-progression--differential-table-tinyconfig) for GCOV denominators and multi-suite analysis.
 
 Log the findings across iterations in the following observation tables. In some cases the information is current state and others a trending log of test observations.
 
@@ -349,7 +349,7 @@ Target feature probe `socket(AF_INET, SOCK_DGRAM, 0)` on the instrumented `tinyc
 | _Other VFS, headers & libraries_ | Namespace, per-CPU counters, atomic bitops, timer init                   | —                                          | 98 lines      | Inline helpers, reference counting, KCOV_DISABLE ioctl   |
 | **Total Syscall Window**         | _276 normalized source lines; 268 captured / 252 distinct PCs_           | —                                          | **276 lines** | **In-kernel socket() reachability (incl. KCOV_DISABLE)** |
 
-> **Note on repeatability:** On an idle host these counts repeat exactly from boot to boot. When the host is heavily loaded (for example, while Step 3 compiles in parallel), guest timer interrupts can land inside the window and add a few interrupt-exit PCs in `kernel/irq.c` and `kernel/time/sched_clock.c` (observed: 276 captured, 286 lines). Re-run the capture on a quiet host, or add `-icount shift=4` to QEMU, before comparing totals.
+> **Note on repeatability:** On an idle host these counts repeat exactly from boot to boot. When the host is heavily loaded (for example, while Step 3 compiles in parallel), guest timer interrupts can land inside the window and add a few interrupt-exit PCs in `kernel/irq.c` and `kernel/time/sched_clock.c` (observed: 276 captured, 286 lines). Re-run the capture on a quiet host, or add `-icount shift=4` to QEMU, before comparing totals; see [Testing Steering Notes](./TestingSteeringNotes.md#2-validating-the-hello-init-body-sections).
 
 #### 7.4.2 Scenario 2: Monolithic Baseline Network Feature Probe
 
@@ -374,6 +374,7 @@ Target feature probe `socket(AF_INET, SOCK_DGRAM, 0)` on the KCOV-instrumented m
   (`Documentation/admin-guide/workload-tracing.rst`) syscall and kernel-path discovery, including minimal user space.
 - [Software Minimization](../SoftwareMinimization.md) — aerospace framing,
   assurance boundaries, and the experiment discipline.
+- [Maximizing Kernel Coverage](./MaxCoverageMultiSuite.md) — whole-kernel structural coverage and test suite profiling.
 - [Kernel Config Analysis](./KernelConfigAnalysis.md) — historical reference configuration comparison.
 - [Kernel Testing Guide](https://www.kernel.org/doc/html/latest/dev-tools/testing-overview.html)
   (`Documentation/dev-tools/testing-overview.rst`) — comparison of unit tests, functional suites, dynamic sanitizers, and coverage tools.

@@ -1,0 +1,288 @@
+# SPDX-License-Identifier: CC-BY-SA-4.0
+# Max Coverage - cFS workload: whole-kernel GCOV coverage while NASA cFS runs
+#
+# This Dockerfile applies the Maximizing Kernel Coverage method
+# (MaxCoverageMultiSuite.md) to the Hello cFS flight workload instead of the
+# Alpine test suites:
+# - Builds the Hello cFS kernel recipe (tinyconfig + UART + FUTEX_PI + POSIX
+#   timers/mqueues + SysV IPC + INET) with whole-kernel GCOV added.
+# - Builds the pinned cFS tree as one static musl ELF (core-cpu1) with the
+#   OSAL static loader, plus the cmdUtil ground-command client.
+# - Packs a rootfs with no shell: /init (init-cfs-gcov.c), /core-cpu1, /cf,
+#   /bin/cmdUtil, /tmp, /dev/shm.
+# - Boots one vCPU in QEMU during the image build and takes a shell-free GCOV
+#   checkpoint at five phase boundaries: harness only, process-lifecycle
+#   control, cFE startup, scheduler steady state, ground commands.
+# - Reconstructs per-unit gcov JSON, then reports cumulative coverage, the
+#   per-stage kernel lines cFS adds over the harness-only baseline, and the
+#   per-subsystem partition.
+#
+# Build from the repository root:
+#   docker build -f docs/minimal-linux/max-coverage/Dockerfile.cfs-gcov \
+#       -t maxcov-cfs .
+#   docker run --rm maxcov-cfs                # metrics and coverage progression
+#
+# The build FAILS if a GCOV or cFS Kconfig prerequisite is dropped, an expected
+# cFS log line is missing, the harness reports failures, a checkpoint is empty,
+# the runtime unit inventory changes between stages, or the coverage
+# denominator is zero. Use --build-arg RUN_ID=2 to repeat only the QEMU run and
+# analysis (kernel and cFS layers stay cached) when measuring run-to-run
+# variation.
+
+ARG BASE_IMAGE=ubuntu:24.04
+FROM ${BASE_IMAGE}
+
+# bash with pipefail so a failing analysis script is not masked by `| tee`.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    file \
+    gcc-aarch64-linux-gnu \
+    g++-aarch64-linux-gnu \
+    binutils-aarch64-linux-gnu \
+    libc6-dev-arm64-cross \
+    cmake \
+    bison \
+    flex \
+    libssl-dev \
+    libelf-dev \
+    bc \
+    make \
+    git \
+    cpio \
+    qemu-system-arm \
+    ipxe-qemu \
+    cloc \
+    python3 \
+    wget \
+    vim \
+    ca-certificates \
+    xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pinned kernel, cFS, SLOC helper, and Bootlin musl toolchain (same anchors as
+# hello-cfs/Dockerfile.step0-cfs-baseline).
+ARG KERNEL_REPO=https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux-stable.git
+ARG KERNEL_TAG=v7.3-rc5
+ARG CFS_REPO=https://github.com/nasa/cFS.git
+ARG CFS_COMMIT=1ca3a956d05348d2dce22447fa5eda74ddd89a55
+ARG BOOTLIN_MUSL_URL=https://toolchains.bootlin.com/downloads/releases/toolchains/aarch64/tarballs/aarch64--musl--stable-2026.08-1.tar.xz
+ARG BOOTLIN_MUSL_SHA256=b388c480a48e8e9f9b99e3d14e69219c4d61e5a2424a82faecb88a015b781a60
+ARG SLOC_HELPER_URL=https://raw.githubusercontent.com/matthew-l-weber/linux/398a7781b2ddd81b8fcf809a019209a32c883c8d/scripts/kernel-sloc
+ARG SLOC_HELPER_SHA256=4f83ebd27759f6bff2d696260e665849575d1b31a5940676a57140f8c94e4f40
+
+WORKDIR /workspace
+
+# Bootlin aarch64 musl toolchain on x86_64 hosts (static linking without LGPL
+# static-linking constraints); other hosts fall back to the Ubuntu cross GCC.
+RUN mkdir -p /opt/aarch64-toolchain \
+    && if [ "$(uname -m)" = "x86_64" ]; then \
+        wget -q -O /tmp/musl-toolchain.tar.xz "${BOOTLIN_MUSL_URL}" \
+        && printf "%s  %s\n" "${BOOTLIN_MUSL_SHA256}" /tmp/musl-toolchain.tar.xz | sha256sum -c - \
+        && tar -xf /tmp/musl-toolchain.tar.xz -C /opt/aarch64-toolchain --strip-components=1 \
+        && rm /tmp/musl-toolchain.tar.xz \
+        && printf '#ifndef _EXECINFO_H\n#define _EXECINFO_H\nstatic inline int backtrace(void **buffer, int size) { (void)buffer; (void)size; return 0; }\n#endif\n' \
+           > /opt/aarch64-toolchain/aarch64-buildroot-linux-musl/sysroot/usr/include/execinfo.h; \
+    fi
+
+RUN wget -q -O /usr/local/bin/kernel-sloc "${SLOC_HELPER_URL}" \
+    && printf "%s  %s\n" "${SLOC_HELPER_SHA256}" /usr/local/bin/kernel-sloc | sha256sum -c - \
+    && chmod 0755 /usr/local/bin/kernel-sloc \
+    && git config --global --add safe.directory '*'
+
+RUN git clone --depth 1 --branch "${KERNEL_TAG}" "${KERNEL_REPO}" linux
+
+WORKDIR /workspace/linux
+RUN mkdir -p scripts && ln -sf /usr/local/bin/kernel-sloc scripts/kernel-sloc
+
+WORKDIR /workspace
+RUN git clone "${CFS_REPO}" /workspace/cFS \
+    && cd /workspace/cFS \
+    && git checkout "${CFS_COMMIT}" \
+    && git submodule update --init --depth 1 -j 8
+
+ENV ARCH=arm64
+ENV CROSS_COMPILE=aarch64-linux-gnu-
+
+# ------------------------------------------------------------------------------
+# Configure & Build the GCOV kernel for cFS
+# ------------------------------------------------------------------------------
+# Hello cFS Step 0 options (each one is a cFS/OSAL/PSP runtime requirement, see
+# HelloCFS.md Section 3) plus the whole-kernel GCOV set from
+# Dockerfile.step0-gcov-baseline. DEVTMPFS/PROC_FS/SYSFS back the harness mounts.
+# Unlike the Alpine suites this kernel keeps NET/INET so cFS CI_LAB/TO_LAB can
+# bind UDP sockets.
+WORKDIR /workspace/linux
+RUN make tinyconfig \
+    && ./scripts/config \
+       -e PRINTK -e TTY -e SERIAL_AMBA_PL011 -e SERIAL_AMBA_PL011_CONSOLE \
+       -e BINFMT_ELF -e BLK_DEV_INITRD -d MODULES \
+       -e FUTEX -e RT_MUTEXES \
+       -e POSIX_TIMERS -e POSIX_MQUEUE \
+       -e SHMEM -e TMPFS -e SYSVIPC \
+       -e NET -e INET \
+       -e PROC_FS -e SYSFS -e DEVTMPFS -e DEVTMPFS_MOUNT \
+       -e DEBUG_FS -e GCOV_KERNEL -e GCOV_PROFILE_ALL \
+       -d DEBUG_INFO_NONE -e DEBUG_KERNEL -e DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT \
+       -d DEBUG_INFO_BTF -d DEBUG_INFO_SPLIT \
+    && make olddefconfig
+
+# Fail early if olddefconfig dropped any prerequisite the workload depends on.
+RUN for c in GCOV_KERNEL GCOV_PROFILE_ALL DEBUG_FS DEBUG_INFO PROC_FS SYSFS \
+             DEVTMPFS FUTEX_PI POSIX_TIMERS POSIX_MQUEUE SHMEM TMPFS SYSVIPC \
+             NET INET; do \
+        v=$(./scripts/config -s "$c"); \
+        printf '%-24s = %s\n' "$c" "$v"; \
+        [ "$v" = y ] || { echo "ERROR: $c=$v after olddefconfig (expected y)"; exit 1; }; \
+    done
+
+RUN make -j"$(nproc)" Image \
+    && CROSS_COMPILE=aarch64-linux-gnu- /usr/local/bin/kernel-sloc --report linked.json dwarf vmlinux > sloc-dwarf.txt
+
+# ------------------------------------------------------------------------------
+# Build static cFS (arm64_linux target) and the cmdUtil ground client
+# ------------------------------------------------------------------------------
+# Same OSAL static-loader recipe as hello-cfs/Dockerfile.step0-cfs-baseline.
+# References: demos/docs/Build-cFS.md, cfe/docs/README_static_app_linkage.md.
+WORKDIR /workspace/cFS
+RUN if [ "$(uname -m)" = "x86_64" ]; then \
+        CFS_CC="/opt/aarch64-toolchain/bin/aarch64-linux-gcc"; \
+        CFS_CXX="/opt/aarch64-toolchain/bin/aarch64-linux-g++"; \
+        CFS_SYSROOT="/opt/aarch64-toolchain/aarch64-buildroot-linux-musl/sysroot"; \
+    else \
+        CFS_CC="/usr/bin/aarch64-linux-gnu-gcc"; \
+        CFS_CXX="/usr/bin/aarch64-linux-gnu-g++"; \
+        CFS_SYSROOT="/usr/aarch64-linux-gnu"; \
+    fi \
+    && sed -i '/list(APPEND MISSION_CPUNAMES cpu2)/s/^/#/' sample_defs/targets.cmake \
+    && sed -i 's|MISSION_GLOBAL_APPLIST|MISSION_GLOBAL_STATIC_APPLIST|g' sample_defs/targets.cmake \
+    && sed -i '1i set(MISSION_GLOBAL_APPLIST)' sample_defs/targets.cmake \
+    && sed -i 's|SET(cpu1_APPLIST ci_lab to_lab sch_lab)|SET(cpu1_STATIC_APPLIST cfe_assert ci_lab to_lab sch_lab)\nSET(cpu1_STATIC_SYMLIST CFE_Assert_LibInit,ASSERT_LIB SAMPLE_LIB_Init,SAMPLE_LIB SCH_LAB_AppMain,SCH_LAB CI_LAB_AppMain,CI_LAB TO_LAB_AppMain,TO_LAB SAMPLE_APP_Main,SAMPLE_APP LC_AppMain,LC CF_AppMain,CF DS_AppMain,DS FM_AppMain,FM HK_AppMain,HK HS_AppMain,HS SC_AppMain,SC MD_AppMain,MD CS_AppMain,CS)|' sample_defs/targets.cmake \
+    && sed -i 's|SET(cpu1_SYSTEM.*|SET(cpu1_SYSTEM aarch64-linux)|' sample_defs/targets.cmake \
+    && sed -i 's|qemu_yocto_linux|arm64_linux|g' target-configs.mk \
+    && sed -i 's|ARCH_arm64_linux =.*|ARCH_arm64_linux = aarch64-linux|' target-configs.mk \
+    && cp sample_defs/toolchain-arm-cortexa8_neon-linux-gnueabi.cmake sample_defs/toolchain-aarch64-linux.cmake \
+    && sed -i 's|SET(CMAKE_SYSTEM_PROCESSOR.*|SET(CMAKE_SYSTEM_PROCESSOR aarch64)|' sample_defs/toolchain-aarch64-linux.cmake \
+    && sed -i "s|SET(CMAKE_C_COMPILER.*|SET(CMAKE_C_COMPILER \"${CFS_CC}\")|" sample_defs/toolchain-aarch64-linux.cmake \
+    && sed -i "s|SET(CMAKE_CXX_COMPILER.*|SET(CMAKE_CXX_COMPILER \"${CFS_CXX}\")|" sample_defs/toolchain-aarch64-linux.cmake \
+    && sed -i "s|SET(CMAKE_FIND_ROOT_PATH\t.*|SET(CMAKE_FIND_ROOT_PATH \"${CFS_SYSROOT}\")|" sample_defs/toolchain-aarch64-linux.cmake \
+    && printf '\nSET(CMAKE_EXE_LINKER_FLAGS "-static")\nSET(START_WHOLE_ARCHIVE "-Wl,--whole-archive")\nSET(STOP_WHOLE_ARCHIVE "-Wl,--no-whole-archive")\n' >> sample_defs/toolchain-aarch64-linux.cmake \
+    && cp sample_defs/riscv64-poky-linux_osconfig.cmake sample_defs/aarch64-linux_osconfig.cmake \
+    && printf '\nset(OSAL_CONFIG_INCLUDE_DYNAMIC_LOADER FALSE)\nset(OSAL_CONFIG_INCLUDE_STATIC_LOADER TRUE)\n' >> sample_defs/aarch64-linux_osconfig.cmake \
+    && make arm64_linux.prep \
+    && make -j"$(nproc)" arm64_linux.install \
+    && "$CFS_CC" -static -O2 \
+        -o /workspace/cmdUtil \
+        tools/cFS-GroundSystem/Subsystems/cmdUtil/cmdUtil.c \
+        tools/cFS-GroundSystem/Subsystems/cmdUtil/SendUdp.c
+
+# ------------------------------------------------------------------------------
+# Stage the rootfs and harness (copied late so script edits keep the kernel and
+# cFS layers cached)
+# ------------------------------------------------------------------------------
+# OS_FileSysStartVolume_Impl() needs a writable /tmp or /dev/shm for the
+# volatile /ram volume; /dev is mounted by the harness.
+WORKDIR /workspace
+COPY docs/minimal-linux/max-coverage /workspace/src
+RUN mkdir -p rootfs/tmp rootfs/dev/shm rootfs/proc rootfs/sys rootfs/bin \
+    && cp -r /workspace/cFS/build-arm64_linux/exe/cpu1/* rootfs/ \
+    && cp /workspace/cmdUtil rootfs/bin/cmdUtil \
+    && aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra -Werror \
+        -I/workspace/src -o rootfs/init /workspace/src/init-cfs-gcov.c \
+    && ( cd rootfs && find . | cpio -o -H newc 2>/dev/null ) | gzip > initramfs-cfs.cpio.gz
+
+# ------------------------------------------------------------------------------
+# Boot the single-core guest and run the five stages
+# ------------------------------------------------------------------------------
+# PID 1 idles after the last stage, so poll the serial log for the final harness
+# line, then stop QEMU. The timeout is a 15 minute backstop. RUN_ID only exists
+# to bust the layer cache for repeat runs.
+ARG RUN_ID=1
+RUN echo "run ${RUN_ID}" > run-id.txt; \
+    start=$(date +%s); \
+    timeout --signal=TERM --kill-after=15s 15m bash -c ' \
+        qemu-system-aarch64 -machine virt -cpu cortex-a57 -m 1024M -nographic \
+            -kernel linux/arch/arm64/boot/Image -initrd initramfs-cfs.cpio.gz \
+            -append "console=ttyAMA0 nokaslr" > qemu-gcov.log 2>&1 & \
+        qemu=$!; \
+        while kill -0 "$qemu" 2>/dev/null; do \
+            grep -a -q -E "=== (All cFS stages complete|CFS HARNESS INCOMPLETE) ===" qemu-gcov.log && break; \
+            sleep 5; \
+        done; \
+        kill "$qemu" 2>/dev/null; wait "$qemu" 2>/dev/null; true' || true; \
+    echo $(( $(date +%s) - start )) > qemu-seconds.txt
+
+# Gate on the cFS console output. cfs-expected-log.txt lists fixed strings that
+# must appear; a missing line or a harness failure fails the build and prints
+# the console tail.
+RUN fail=0; \
+    while IFS= read -r pat; do \
+        case "$pat" in ''|'#'*) continue ;; esac; \
+        grep -a -F -q -- "$pat" qemu-gcov.log \
+            || { echo "MISSING expected log line: $pat"; fail=1; }; \
+    done < /workspace/src/cfs-expected-log.txt; \
+    grep -a -q "CFS HARNESS INCOMPLETE" qemu-gcov.log && { echo "harness reported failures"; fail=1; }; \
+    grep -a -q "=== All cFS stages complete ===" qemu-gcov.log || { echo "harness did not finish"; fail=1; }; \
+    if [ "$fail" -ne 0 ]; then \
+        echo "--- cFS console excerpt (checkpoint payloads removed) ---"; \
+        grep -a -v -E '^[A-Za-z0-9+/=]{60,}$' qemu-gcov.log | tail -n 120; \
+        exit 1; \
+    fi
+
+# One checkpoint archive per stage from the serial log (uncompressed tar).
+RUN for s in STAGE0_HARNESS STAGE1_PROCESS_CONTROL STAGE2_CFE_STARTUP STAGE3_STEADY_STATE STAGE4_GROUND_COMMANDS; do \
+        out="gcda-$(echo "$s" | tr 'A-Z' 'a-z').tar"; \
+        sed -n "/===GCOV_${s}_START===/,/===GCOV_${s}_END===/p" qemu-gcov.log \
+            | grep -v '===' | tr -d '\r' | base64 -d > "$out" 2>/dev/null || true; \
+        if [ ! -s "$out" ] || ! tar -tf "$out" >/dev/null 2>&1; then \
+            echo "ERROR: checkpoint $s missing or not a valid archive"; \
+            grep -a -v -E '^[A-Za-z0-9+/=]{60,}$' qemu-gcov.log | tail -n 60; \
+            exit 1; \
+        fi; \
+    done
+
+# ------------------------------------------------------------------------------
+# Reconstruct per-unit gcov JSON and compute coverage
+# ------------------------------------------------------------------------------
+WORKDIR /workspace/linux
+ENV MAXCOV_STAGES="stage0_harness stage1_process_control stage2_cfe_startup stage3_steady_state stage4_ground_commands"
+RUN for s in $MAXCOV_STAGES; do \
+        cp "/workspace/gcda-$s.tar" .; \
+        python3 /workspace/src/reconstruct_stage.py "gcda-$s.tar" "$s"; \
+    done \
+    && python3 /workspace/src/diff_gcov.py | tee /workspace/coverage-progression.txt \
+    && { \
+        echo "# Kernel lines cFS adds over the process-control baseline"; \
+        python3 /workspace/src/stage_delta.py stage1_process_control stage4_ground_commands --top 40 --csv /workspace/cfs-over-control.csv; \
+        echo; echo "# Per phase"; \
+        python3 /workspace/src/stage_delta.py stage0_harness stage1_process_control --top 15; echo; \
+        python3 /workspace/src/stage_delta.py stage1_process_control stage2_cfe_startup --top 15; echo; \
+        python3 /workspace/src/stage_delta.py stage2_cfe_startup stage3_steady_state --top 15; echo; \
+        python3 /workspace/src/stage_delta.py stage3_steady_state stage4_ground_commands --top 15; \
+    } | tee /workspace/stage-deltas.txt \
+    && python3 /workspace/src/subsystem_table.py | tee /workspace/subsystem-table.md \
+    && python3 /workspace/src/audit_unreached.py linked.json stage4_ground_commands \
+        | tee /workspace/unreached-ranking.txt
+
+# ------------------------------------------------------------------------------
+# Measure Metrics & Generate Summary Report
+# ------------------------------------------------------------------------------
+WORKDIR /workspace
+RUN { \
+        echo "=== Max Coverage: cFS workload, GCOV kernel ==="; \
+        printf "%-32s: %s\n" "GCOV DWARF Linked SLOC" "$(cat /workspace/linux/sloc-dwarf.txt) lines"; \
+        printf "%-32s: %s\n" "Raw kernel Image size" "$(stat -c%s /workspace/linux/arch/arm64/boot/Image) bytes"; \
+        printf "%-32s: %s\n" "Static cFS ELF size" "$(stat -c%s /workspace/rootfs/core-cpu1) bytes"; \
+        printf "%-32s: %s\n" "Initramfs archive size" "$(stat -c%s /workspace/initramfs-cfs.cpio.gz) bytes"; \
+        printf "%-32s: %s\n" "Guest run time" "$(cat /workspace/qemu-seconds.txt) s"; \
+        printf "%-32s: %s\n" "Run id" "$(cat /workspace/run-id.txt)"; \
+        echo; echo "--- Cumulative coverage progression (diff_gcov.py) ---"; \
+        cat /workspace/coverage-progression.txt; \
+        echo; echo "--- Harness outcome (from serial log) ---"; \
+        grep -a -E 'CHILD |WATCHDOG|HARNESS|All cFS stages complete|GCOV checkpoint' /workspace/qemu-gcov.log || true; \
+    } | tee /workspace/metrics.txt
+
+CMD ["cat", "/workspace/metrics.txt"]

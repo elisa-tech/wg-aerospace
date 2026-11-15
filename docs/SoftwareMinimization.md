@@ -58,7 +58,7 @@ Every scenario in this repository follows this exact structure:
 
 ## Example Scenarios
 
-We provide two concrete scenarios executing this discipline:
+We provide three concrete scenarios executing this discipline:
 
 New contributors and reviewers should follow the scenarios in order:
 
@@ -69,6 +69,11 @@ New contributors and reviewers should follow the scenarios in order:
 - **[Hello cFS (Flight Application Workload)](./minimal-linux/HelloCFS.md)** — Flight application
   scenario applying the same structure and observation tables to the NASA
   Core Flight System (cFS) and its OS Abstraction Layer (OSAL).
+- **[Maximizing Kernel Coverage with Open-Source Test Suites](./minimal-linux/MaxCoverageMultiSuite.md)**
+  — a worked example of applying these concepts to maximize whole-kernel
+  structural coverage: it drives stress-ng, Syzkaller, and GCOV against a
+  GCOV-instrumented `tinyconfig` kernel, then audits and prunes the code that
+  remains unreached.
 
 ## How this maps to the kernel.org draft guides
 
@@ -88,6 +93,9 @@ New contributors and reviewers should follow the scenarios in order:
   the separate assurance track.
 - [Nix-based kernel configuration](../demos/AvioNix-demo/NixBasedKernelConfig.md) —
   reproducible configuration using the same iterate-and-measure loop.
+- [AI Testing Steering Notes](./minimal-linux/TestingSteeringNotes.md) — reviewer /
+  agent checklist for re-running and validating the measured claims in these
+  walkthroughs and this page.
 
 ## References
 

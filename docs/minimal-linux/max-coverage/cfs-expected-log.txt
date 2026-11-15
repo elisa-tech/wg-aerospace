@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: CC-BY-SA-4.0
+# Fixed strings that must appear in the guest console for the cFS GCOV run to
+# count. One per line; blank lines and lines starting with '#' are ignored.
+# Startup (HelloCFS.md Section 3.2 pass criterion):
+Run /init as init process
+CFE_ES_Main entering CORE_STARTUP state
+cFE ES Initialized
+CI Lab Initialized
+TO Lab Initialized
+Sample App Initialized
+CFE_ES_Main entering OPERATIONAL state
+Stop FLYWHEEL
+# Harness stages:
+=== Stage 2: starting cFS ===
+=== Stage 4: ground commands over UDP ===
+CHILD process control: status=0 OK
+# Ground commands reached their applications (event text from the console):
+66/1/CFE_EVS 0: No-op Cmd Rcvd
+66/1/CFE_ES 3: No-op command
+66/1/CFE_TIME 4: No-op Cmd Rcvd
+66/1/CFE_SB 28: No-op Cmd Rcvd
+66/1/CFE_TBL 10: No-op Cmd Rcvd
+66/1/CI_LAB 5: CI: NOOP command
+66/1/SAMPLE_APP 3: SAMPLE: NOOP command
+66/1/TO_LAB 16: TO: NOOP command
+66/1/TO_LAB 3: TO telemetry output enabled for IP 127.0.0.1
+# File-writing commands produced their output (checked after the last stage):
+HARNESS FILE: es_apps.dat
+HARNESS FILE: sb_route.dat
