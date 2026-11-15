@@ -22,8 +22,51 @@ complementary test suites across different execution layers and capturing
 system-wide execution across boot paths, kernel daemon threads, interrupts, and
 user processes.
 
+## Workflow at a Glance
+
+One Docker build runs the whole pipeline. The guest boots a GCOV-instrumented
+kernel, a PID 1 harness runs four workload stages, and after each stage it
+writes the kernel's GCOV counters to the serial console as a checkpoint. The
+build then rebuilds a per-unit coverage inventory from each checkpoint on the
+host and reports what each stage added and what no stage reached.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor R as Reader
+    participant D as Docker build
+    participant G as GCOV kernel in QEMU
+    participant H as PID 1 harness
+    participant L as Serial log
+    participant A as Host analysis scripts
+
+    R->>D: docker build Dockerfile.step0-gcov-baseline
+    D->>D: build GCOV tinyconfig kernel, record DWARF SLOC
+    D->>D: stage Alpine rootfs, stress-ng, Syzkaller reproducer
+    D->>G: boot one vCPU with the initramfs
+    G->>H: run /init as PID 1
+    loop Stages 0 to 3
+        Note over H: boot self-tests, proc and sys traversal,<br/>stress-ng classes, Syzkaller reproducer
+        H->>G: run the stage workload
+        H->>G: read /sys/kernel/debug/gcov counters
+        H->>L: base64 checkpoint between START and END markers
+    end
+    H->>L: All test stages complete, or HARNESS INCOMPLETE
+    D->>L: poll for the final line, then stop QEMU
+    D->>A: extract one archive per stage from the log
+    A->>A: place each gcda beside its gcno, run gcov to JSON per unit
+    A->>A: diff_gcov: cumulative executed lines and per-stage new lines
+    A->>A: subsystem_table and audit_unreached against linked DWARF lines
+    A-->>R: coverage-progression, subsystem-table, unreached-ranking
+    Note over R,A: Section 8 turns the unreached list into Kconfig pruning,<br/>and Dockerfile.step1-gcov-pruned repeats this flow on the pruned kernel
+```
+
+Section 11 reuses the same checkpoint and analysis steps with NASA cFS as the
+workload.
+
 ## Table of Contents
 
+- [Workflow at a Glance](#workflow-at-a-glance)
 - [Prerequisites and Environment](#prerequisites-and-environment)
 - [1. Test Methodologies & Coverage Complementarity](#1-test-methodologies--coverage-complementarity)
 - [2. Higher-Altitude Levers & Untried Coverage Extensions](#2-higher-altitude-levers--untried-coverage-extensions)
@@ -1002,6 +1045,37 @@ The harness is [`init-cfs-gcov.c`](./max-coverage/init-cfs-gcov.c). Its stages a
 | 2     | `STAGE2_CFE_STARTUP`     | `core-cpu1` started; wait for `OPERATIONAL state`, then 5 s.                                                             |
 | 3     | `STAGE3_STEADY_STATE`    | 10 s with no commands; scheduler-driven periodic traffic only.                                                           |
 | 4     | `STAGE4_GROUND_COMMANDS` | NOOP to ES, EVS, SB, TBL, TIME, `ci_lab`, `sample_app`, `to_lab`; ES Query All; SB routing dump; `to_lab` enable output. |
+
+The run, from the harness's point of view:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant H as PID 1 harness
+    participant C as cmdUtil
+    participant F as cFS core-cpu1
+    participant L as Serial log
+    participant A as Host analysis scripts
+
+    H->>L: stage 0 checkpoint, harness only
+    H->>C: cmdUtil --help through a pipe, the control
+    C-->>H: usage text, exit 0
+    H->>L: stage 1 checkpoint, process lifecycle
+    H->>F: fork and exec core-cpu1, stdout through a pipe
+    F-->>H: startup log until OPERATIONAL state
+    H->>L: stage 2 checkpoint, cFE startup
+    H->>H: wait 10 s with no commands
+    H->>L: stage 3 checkpoint, steady state
+    loop Each ground command
+        H->>C: cmdUtil with pktid and cmdcode
+        C->>F: UDP datagram to ci_lab port 1234
+        F-->>H: EVS event on stdout
+    end
+    H->>H: find es_apps.dat and sb_route.dat
+    H->>L: stage 4 checkpoint, ground commands
+    L->>A: gate on cfs-expected-log.txt, extract the five archives
+    A->>A: reconstruct, diff_gcov, stage_delta, subsystem_table
+```
 
 ### 11.2 Build, Test, Measure
 

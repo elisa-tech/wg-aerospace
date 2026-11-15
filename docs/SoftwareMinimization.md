@@ -8,6 +8,60 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 This repository applies the kernel minimization and workload tracing methodologies
 developed for the upstream Linux kernel to safety-critical aerospace systems.
 
+## The Workflow at a Glance
+
+Each worked example here is one pass through the same loop. The loop takes a
+pinned kernel source and a target workload, changes the kernel configuration,
+builds and boots it, measures what is present and what runs, and records the
+result in tables a reviewer can re-derive. What leaves the loop is evidence for
+a downstream assurance project, not a certification claim.
+
+```mermaid
+flowchart TB
+    subgraph REF["Method and assurance references"]
+        UP["kernel.org draft guides<br/>kernel-minimization,<br/>workload-tracing"]
+        AERO["Aerospace framing<br/>DO-178C, DO-297,<br/>AMC 20-193"]
+    end
+
+    subgraph IN["Inputs to one experiment"]
+        WL["Target workload<br/>static PID 1 binary"]
+        SRC["Pinned Linux source<br/>and starting Kconfig"]
+    end
+
+    subgraph LOOP["Experiment loop (one Docker image per step)"]
+        direction LR
+        chg["Change<br/>Kconfig delta"] --> bld["Build<br/>kernel + initramfs"]
+        bld --> tst["Test<br/>boot in QEMU,<br/>feature probe"]
+        tst --> msr["Measure<br/>SLOC, image size,<br/>KCOV, GCOV"]
+        msr --> rec["Record<br/>observation tables"]
+        rec -. "next iteration" .-> chg
+    end
+
+    subgraph OUT["Produced in this repository"]
+        EV["Evidence files<br/>metrics, line lists,<br/>GCOV inventories"]
+        TB["Reviewable tables<br/>and recorded findings"]
+    end
+
+    subgraph DOWN["Outside this repository"]
+        ASSUR["Project-specific requirements,<br/>reachability analysis,<br/>certification evidence"]
+    end
+
+    UP --> LOOP
+    IN --> LOOP
+    LOOP --> OUT
+    AERO -. "bounds what the results may claim" .-> OUT
+    OUT -- "input to, not proof of" --> DOWN
+```
+
+- **Inside the loop,** every step is a Dockerfile, so the toolchain, kernel tag,
+  and measurement helper are pinned and the same step can be rebuilt by a
+  reviewer.
+- **At the boundary,** the tables state what was measured and with which
+  denominator. Unobserved execution is not proof that code is dead (see
+  [Aerospace Framing & Assurance Boundaries](#aerospace-framing--assurance-boundaries)).
+- **Outside,** mapping the results to requirements and a certification basis
+  belongs to the project that consumes them.
+
 ## The Upstream kernel.org Foundation
 
 The foundational approaches for trimming and analyzing a Linux kernel for a single,
@@ -74,6 +128,13 @@ New contributors and reviewers should follow the scenarios in order:
   structural coverage: it drives stress-ng, Syzkaller, and GCOV against a
   GCOV-instrumented `tinyconfig` kernel, then audits and prunes the code that
   remains unreached.
+
+```mermaid
+flowchart LR
+    HI["Hello Init<br/>practice baseline,<br/>task-scoped KCOV<br/>for one syscall"] --> HC["Hello cFS<br/>flight workload,<br/>same loop on a real<br/>PID 1 application"]
+    HC --> MC["Maximizing Kernel Coverage<br/>whole-kernel GCOV<br/>across test suites"]
+    MC -. "Section 11: the same method<br/>while cFS runs" .-> HC
+```
 
 ## How this maps to the kernel.org draft guides
 
