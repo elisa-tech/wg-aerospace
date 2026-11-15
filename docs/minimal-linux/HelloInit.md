@@ -11,9 +11,48 @@ practice walkthrough and template for complex workloads such as
 [Hello cFS](./HelloCFS.md). This page provides the practical end-to-end
 execution sequence, verification checks, and baseline measurements.
 
+## Step Iterations at a Glance
+
+Each step is one pass of the Change, Build, Test, Measure, Record loop from
+[Software Minimization](../SoftwareMinimization.md#the-workflow-at-a-glance), with
+its own Dockerfile (`hello-init/Dockerfile.<name>`). Steps 0 and 1 are checked by booting the image yourself.
+Steps 2 and 3 are checked by the Docker build, which fails when the probe line
+or the KCOV capture is missing. A failed check sends you back to adjust that
+step, not forward.
+
+```mermaid
+flowchart TD
+    start(["Start: pinned kernel v7.3-rc5<br/>and a static ainit workload"]) --> s0
+
+    s0["Step 0: tinyconfig baseline<br/>step0-tinyconfig<br/>Build, boot, measure SLOC and size"]
+    s0 --> t0{"hello world printed,<br/>no init panic?"}
+    t0 -- "no: add the missing option" --> s0
+    t0 -- "yes: record row 0 in 7.2, 7.3" --> s1
+
+    s1["Step 1: add NET and INET<br/>step1-net<br/>ainit-net opens a UDP socket"]
+    s1 --> t1{"NET-PROBE line<br/>on the console?"}
+    t1 -- "no: fix NET dependencies" --> s1
+    t1 -- "yes: record row 1" --> s2
+
+    s2["Step 2: add KCOV<br/>step2-kcov<br/>ainit-net-kcov traces socket()"]
+    s2 --> t2{"Build gate: probe line and<br/>non-zero KCOV PCs?"}
+    t2 -- "no: build fails, fix and rebuild" --> s2
+    t2 -- "yes: addr2line, record row 2 and 7.4.1" --> s3
+
+    s3["Step 3: monolithic defconfig<br/>step3-defconfig<br/>same probe, unminimized reference"]
+    s3 --> t3{"Build gate: probe line and<br/>non-zero KCOV PCs?"}
+    t3 -- "no: build fails, fix and rebuild" --> s3
+    t3 -- "yes: record row 3 and 7.4.2" --> cmp
+
+    cmp["Compare Step 2 with Step 3:<br/>SLOC, Image size, reachable lines"]
+    cmp --> gdb["Optional, Appendix 2:<br/>trace PID 1 syscalls<br/>with the QEMU GDB stub"]
+    gdb --> done(["Observation tables complete"])
+```
+
 ## Table of Contents
 
 - [Hello Init (Practice)](#hello-init-practice)
+  - [Step Iterations at a Glance](#step-iterations-at-a-glance)
   - [Table of Contents](#table-of-contents)
   - [1. Prerequisites](#1-prerequisites)
   - [2. Environment](#2-environment)
