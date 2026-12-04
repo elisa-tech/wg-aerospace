@@ -8,7 +8,7 @@ Zoom link for call - <https://zoom-lfx.platform.linuxfoundation.org/meeting/9568
 
 **Holiday / Vacations / Conflicts**
 
-- Matt on vacation Nov 23-29th
+- None.
 
 **Parking lot:**
 
@@ -21,6 +21,98 @@ Zoom link for call - <https://zoom-lfx.platform.linuxfoundation.org/meeting/9568
 **Presentations**
 
 - None
+
+## 20261204
+
+**Attendance**
+
+- Matt Weber - The Boeing Company
+- Martin Halle - Hamburg University of Technology
+- Matthias Schmitz
+- Shefali Sharma
+- Yassine Cherni - GoMyRobot
+- Ivan Perez - KBR @ NASA ARC
+- Leonidas Kosmidis - BSC
+- Rob Woolley - Wind River Systems, Inc.
+
+**Discussion topics**
+
+- [Simulink and cFS/Copilot/OGMA]: cFS/Copilot/OGMA interaction / linking with Simulink
+  - Easy approach to generate / get / implement more complex s/w applications (distributed)
+  - (Sept topic) Ogma simulink diagram -> tree of files/dirs w/ spec (figures out component layout based on a set of models)
+    - Looking at wiring them together -- ACTION: Needing diagram with enough complexity to get mapped to functions
+      - Martin will share an example file with Ivan for testing
+  - Martin discussed a use case (Pending: AI summary should have details for this)
+
+- **[#267 Document the automated AArch64/QEMU cabin lights demo](https://github.com/elisa-tech/wg-aerospace/pull/267)**
+  - **ACTION:** Martin is going to take a look at it
+
+- SGL SDK -> cFS build instructions & `meta-aerospace`
+  - **ACTION:** Matthias - [PR6](https://github.com/elisa-tech/meta-aerospace/pull/6) in `meta-aerospace` moving the Gist instructions into repo docs
+  - Discuss registering `meta-aerospace`/SGL in the OpenEmbedded Layer Index
+    - bitbake can now query the index (developers and AI would have more then just our website as a path to use)
+    - <https://layers.openembedded.org/layerindex/branch/master/layers/>
+    - Rob submitted an entry for the index
+
+- Michael Monaghan shared a NASA pub on Linux use - _I’ve learned this 2019 publication is commonly referenced when choosing an operating system: [Challenges Using Linux as a Real-Time Operating System.](https://ntrs.nasa.gov/citations/20200002390) Perhaps it could drive some commentary. I think our technical fellows and other folks would be very interested in updates or rebuttals._
+
+- [Kernel minimization effort]: cFS/cFE and OSAL option reduction
+  - **ACTION:** Ivan - Investigate which cFE and OSAL options can be disabled
+  - **Next steps:** Explore QEMU instruction tracing or `strace` syscall dump for cFS
+    - FYI, this only will show dynamic items, if a path isn't taken, syscalls won't be in the list
+    - **TASK A:** Use
+      <https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/hello-init/Dockerfile.gdb-stub-tracing>
+      as an example to make a cFS dockerfile that dumps the syscall use
+      (i.e. could update/replace the
+      [example next step dockerfile](https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/hello-cfs/Dockerfile.step1-cfs-prune)
+      in helloCfs and pull over the cFS building details from the
+      [first step dockerfile](https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/hello-cfs/Dockerfile.step0-cfs-baseline))
+      - Update the [docs for the new step](https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/HelloCFS.md)
+    - **TASK B:** Generically, make an example of how to make a list of enabled `syscalls` for your running Linux Kernel.
+      - Add new doc under <https://github.com/elisa-tech/wg-aerospace/tree/main/docs/minimal-linux>
+    - **TASK C:** Generically, make an example of how to map `syscalls` to `kconfig` options.
+      - Add new doc under <https://github.com/elisa-tech/wg-aerospace/tree/main/docs/minimal-linux>
+    - **TASK D:** Using the gdb-generated syscall list (TASK A), find what syscalls are not used (Diff the TASK A and B lists)
+      - Update the [docs measurement section for the new step from TASK A to explain how to do this.](https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/HelloCFS.md)
+    - **TASK E:** Map unused syscalls to kconfig options (TASK D list converted to kconfig options)
+      - Update the [docs measurement section for the new step from TASK A to explain how to do this.](https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/HelloCFS.md)
+    - **TASK F:** Review proposed options to disable (use case call)
+    - **TASK G:** Make a 3rd docker file that takes [first step dockerfile](https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/hello-cfs/Dockerfile.step0-cfs-baseline) and uses `./scripts/config` to `-d xyz-kconfig-opt` from TASK F.
+      - Update the [docs metrics table for the new data (new rows for the step added)](https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/HelloCFS.md)
+    - Profit, iterate from this point and compare the TASK G metrics to [existing metrics](https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/HelloCFS.md#5-measure-and-record-observation-tables)
+
+- [Kernel minimization effort]: Linux docs
+  - **ACTION:** Matt - Working through feedback on the Linux patches sent to the kernel doc mailing list - <https://github.com/matthew-l-weber/linux/pull/1>
+
+  - [GitHub PRs](https://github.com/elisa-tech/wg-aerospace/pulls) still open (#269 merged 11/13)
+    - **[#267 Document the automated AArch64/QEMU cabin lights demo](https://github.com/elisa-tech/wg-aerospace/pull/267)**
+    - [#237 Update cFS demo to use Ogma 1.15.0](https://github.com/elisa-tech/wg-aerospace/pull/237) (draft)
+    - [#231 feat: add ARINC 615A Tool Suite](https://github.com/elisa-tech/wg-aerospace/pull/231)
+    - [#148 docs: add GodelEDGE onboard satellite AI inference product profile](https://github.com/elisa-tech/wg-aerospace/pull/148)
+
+## 20261127
+
+**Call not held** (US Thanksgiving week; the meeting was cancelled).
+
+## 20261120
+
+**Attendance**
+
+- Ivan Perez - KBR @ NASA
+- Shefali Sharma
+- Leonidas Kosmidis - BSC
+
+**Discussion topics**
+
+- Call ended early
+  - Matt and Martin were both away, so Ivan and Shefali decided to conclude
+    the meeting early
+  - Leonidas joined later and was traveling, so he could not discuss much;
+    Ivan suggested calling the meeting over
+  - The group agreed the next meeting (11/27) would likely be cancelled due to
+    Thanksgiving, and planned to reconnect in two weeks
+  - **ACTION:** Leonidas - Check whether the next meeting occurrence will be
+    cancelled due to Thanksgiving
 
 ## 20261113
 
