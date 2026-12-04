@@ -129,7 +129,27 @@ POST-CALL:
        Subject: [TL;DR] ELISA Aerospace WG — Use Case Call ([Month Day, Year])
 
        Quick Recap:
-       * 2-3 concise bullets covering main topics, decisions, and progress
+       * One short bullet per topic discussed (about 4-6), a phrase to one
+         line each; no owner/action detail, that lives in the minutes
+       * Use nested bullets only to group related items (e.g. a repo with
+         a PR and a related follow-up)
+       * Name PRs as "(PR #N)" and state the status (open, will review, merged)
 
        Key Links:
-       * Label: https://...
+       * Use case minutes: <full URL to ELISA-AeroWG-Usecase-Testing-minutes.md>
+       * One line per topic, label then URL (PRs, repos, docs, indexes)
+       * Prefix labels for a topic family consistently, e.g.
+         "Kernel minimization: <label>: <url>"
+       * Always include the open PR list link when PRs were discussed
+
+       Footer (append verbatim after Key Links, then the signature):
+
+       ################################################################
+       #
+       #   Want to contribute?  -->  Create a fork and send a pull request!
+       #
+       #   See the "ACTION/TASK" items from this week in the "Use case minutes" link above.
+       #
+       ################################################################
+
+     - Keep the whole email short; detail goes in the minutes file, not the email.
