@@ -40,24 +40,31 @@ Zoom link for call - <https://zoom-lfx.platform.linuxfoundation.org/meeting/9568
 - [Simulink and cFS/Copilot/OGMA]: cFS/Copilot/OGMA interaction / linking with Simulink
   - Easy approach to generate / get / implement more complex s/w applications (distributed)
   - (Sept topic) Ogma simulink diagram -> tree of files/dirs w/ spec (figures out component layout based on a set of models)
-    - Looking at wiring them together -- ACTION: Needing diagram with enough complexity to get mapped to functions
-      - Martin will share an example file with Ivan for testing
-  - Martin discussed a use case (Pending: AI summary should have details for this)
+    - Ivan noted progress on analyzing Simulink files for components/connections and generating multiple applications, though work was paused after September
+    - Looking at wiring them together -- needing a diagram with enough complexity to get mapped to functions
+  - Martin clarified his vision for two main approaches:
+    - Implementing simple atomic functions/components directly
+    - Generating wrapper code and interfaces automatically for complex algorithms / distributed applications implemented in Simulink to integrate into cFS
+  - **ACTION:** Martin - Share two example Simulink models with Ivan for testing: one simple logic model with atomic blocks and one with generated embedded C code demonstrating the interface for cFS integration
 
 - **[#267 Document the automated AArch64/QEMU cabin lights demo](https://github.com/elisa-tech/wg-aerospace/pull/267)**
-  - **ACTION:** Martin is going to take a look at it
+  - **ACTION:** Martin - Review the embedded demo documentation PR
 
 - SGL SDK -> cFS build instructions & `meta-aerospace`
-  - **ACTION:** Matthias - [PR6](https://github.com/elisa-tech/meta-aerospace/pull/6) in `meta-aerospace` moving the Gist instructions into repo docs
+  - Matthias gave an update on [PR #6](https://github.com/elisa-tech/meta-aerospace/pull/6) in `meta-aerospace` moving the Gist cFS build and SDK instructions into repo docs, incorporating feedback from Matt on using a pure SDK approach
+  - Discussed challenges running cFS without `sudo` (especially in Docker environments and issues Ivan encountered at NASA); Matthias reported running cFS with QEMU without `sudo` by increasing message queue size and adjusting user limits
+  - Agreed to clean up and merge the current PR first before addressing privilege management issues in smaller iterations
+  - **ACTION:** Matthias - Update [PR #6](https://github.com/elisa-tech/meta-aerospace/pull/6) in `meta-aerospace` with message queue configuration/limits, a troubleshooting/FAQ section (covering `sudo`, capabilities, and shared memory segments), and documentation on binary expectations (e.g., 64-bit RISC-V)
   - Discuss registering `meta-aerospace`/SGL in the OpenEmbedded Layer Index
     - bitbake can now query the index (developers and AI would have more then just our website as a path to use)
     - <https://layers.openembedded.org/layerindex/branch/master/layers/>
-    - Rob submitted an entry for the index
+    - Rob submitted an entry for the index (with Matt listed as lead)
 
 - Michael Monaghan shared a NASA pub on Linux use - _I’ve learned this 2019 publication is commonly referenced when choosing an operating system: [Challenges Using Linux as a Real-Time Operating System.](https://ntrs.nasa.gov/citations/20200002390) Perhaps it could drive some commentary. I think our technical fellows and other folks would be very interested in updates or rebuttals._
 
 - [Kernel minimization effort]: cFS/cFE and OSAL option reduction
   - **ACTION:** Ivan - Investigate which cFE and OSAL options can be disabled
+  - **ACTION:** Matthias - Look into the kernel minimization / syscall-to-kconfig mapping work after completing the `meta-aerospace` PR
   - **Next steps:** Explore QEMU instruction tracing or `strace` syscall dump for cFS
     - FYI, this only will show dynamic items, if a path isn't taken, syscalls won't be in the list
     - **TASK A:** Use
@@ -84,11 +91,17 @@ Zoom link for call - <https://zoom-lfx.platform.linuxfoundation.org/meeting/9568
 - [Kernel minimization effort]: Linux docs
   - **ACTION:** Matt - Working through feedback on the Linux patches sent to the kernel doc mailing list - <https://github.com/matthew-l-weber/linux/pull/1>
 
-  - [GitHub PRs](https://github.com/elisa-tech/wg-aerospace/pulls) still open (#269 merged 11/13)
-    - **[#267 Document the automated AArch64/QEMU cabin lights demo](https://github.com/elisa-tech/wg-aerospace/pull/267)**
-    - [#237 Update cFS demo to use Ogma 1.15.0](https://github.com/elisa-tech/wg-aerospace/pull/237) (draft)
-    - [#231 feat: add ARINC 615A Tool Suite](https://github.com/elisa-tech/wg-aerospace/pull/231)
-    - [#148 docs: add GodelEDGE onboard satellite AI inference product profile](https://github.com/elisa-tech/wg-aerospace/pull/148)
+- Flight Software Workshop (FSW) submissions (abstracts due Dec 4)
+  - Discussed potential abstract submissions on kernel minimization and processor emulation, with both Matt and Leonidas planning to submit abstracts
+  - **ACTION:** Matt - Write and share a Flight Software Workshop abstract submission based on the kernel minimization/emulation work
+  - **ACTION:** Ivan - Review Matt's Flight Software Workshop submission once shared
+
+- [GitHub PRs](https://github.com/elisa-tech/wg-aerospace/pulls) still open (#269 merged 11/13)
+  - **ACTION:** Matt - Merge [#177 Mixed crit workshop](https://github.com/elisa-tech/wg-aerospace/pull/177) (mixed safety papers / AMD work) today
+  - **[#267 Document the automated AArch64/QEMU cabin lights demo](https://github.com/elisa-tech/wg-aerospace/pull/267)**
+  - [#237 Update cFS demo to use Ogma 1.15.0](https://github.com/elisa-tech/wg-aerospace/pull/237) (draft)
+  - [#231 feat: add ARINC 615A Tool Suite](https://github.com/elisa-tech/wg-aerospace/pull/231)
+  - [#148 docs: add GodelEDGE onboard satellite AI inference product profile](https://github.com/elisa-tech/wg-aerospace/pull/148)
 
 ## 20261127
 
