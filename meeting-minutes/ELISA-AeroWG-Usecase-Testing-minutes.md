@@ -22,6 +22,77 @@ Zoom link for call - <https://zoom-lfx.platform.linuxfoundation.org/meeting/9568
 
 - None
 
+## 20261211
+
+**Attendance**
+
+- Matt Weber - The Boeing Company
+- Martin Halle - Hamburg University of Technology
+- Leonidas Kosmidis - BSC
+- Ivan Perez - KBR @ NASA ARC
+- Rob Woolley - Wind River Systems, Inc.
+- Yassine Cherni - GoMyRobot
+
+**Discussion topics**
+
+- Simulink and cFS/Copilot/OGMA
+  - Share two example Simulink models with Ivan for testing: one simple logic model with atomic blocks and one with generated embedded C code demonstrating the interface for cFS integration
+     - Martin - walked through example with atomic operations (not simulink specific) but they're getting optimized out.  Ticket open with Mathworks.
+     - Generating embedded code is more complex than initially thought: the code generator optimizes out the atomic operations in embedded code, unlike in Simulink-simulated code
+     - **ACTION:** Martin - Continue following up with MathWorks on the optimized-out atomic parts and report back
+     - Matt suggested sharing Martin's research presentation on tooling/deployment challenges more broadly (e.g., with the automotive team)
+
+- Kernel minimization effort w/ cFS
+  - Action: Investigate which cFS and OSAL options can be disabled (Pausing this to see if general approach with syscalls can be applied)
+    - Ivan suggested focusing on syscalls rather than disabling cFS/OSAL options, since it applies across frameworks
+    - Direction: depth (aggressive trimming for the specific use case, syscall approach applies across frameworks); breadth (general profile supporting other configurations).
+  - Matthias - Looked into a draft of TASK A - <https://github.com/elisa-tech/wg-aerospace/pull/276/changes>
+    - Noticed, the value of "Syscall Numbers In unistd Table" in metrics.txt does not necessarily match the number of system calls in the kernel. It would be better to determine the number from /proc/kallsym of the actual kernel.  (TASK B)
+    - Matthias, we'd like to cleanup the TASK A PR and merge with just the syscall listing output. Then figure out TASK B.
+  - From call discussion
+    - Added ideas for understanding call path of syscall to TASK B - strace (call trees), LTTng-UST, eBPF
+    - It's hard because the stdlib used changes the syscall used list (did experiment quick with glibc and noticed delta.)
+    - vdso use hides things a bit.
+    - glibc vs musl vs uclibc syscall are different
+      - Matt pushed <https://github.com/elisa-tech/wg-aerospace/commit/358663597962ee11ee5392fc4438ab1f06daa2b8> with example comparing all 3 stdlibs
+  - **Next steps:** Explore QEMU instruction tracing or `strace` syscall dump for cFS (only dynamic syscalls items)
+    - **TASK A:** [Create a Dockerfile that prints used syscalls of cFS](https://github.com/elisa-tech/wg-aerospace/issues/275)
+    - **TASK B:** [Document how to list the enabled syscalls of a running Linux kernel](https://github.com/elisa-tech/wg-aerospace/issues/277)
+    - **TASK C:** [Document how to map syscalls to kconfig options](https://github.com/elisa-tech/wg-aerospace/issues/278)
+    - **TASK D:** [Find syscalls not used by cFS (diff TASK A and TASK B lists)](https://github.com/elisa-tech/wg-aerospace/issues/279)
+    - **TASK E:** [Map unused syscalls to kconfig options](https://github.com/elisa-tech/wg-aerospace/issues/280)
+    - **TASK F:** [Review proposed kconfig options to disable (use case call)](https://github.com/elisa-tech/wg-aerospace/issues/281)
+    - **TASK G:** [Create a Dockerfile that builds a kernel with the TASK F options disabled](https://github.com/elisa-tech/wg-aerospace/issues/282)
+    - Profit, iterate from this point and compare the TASK G metrics to [existing metrics](https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/HelloCFS.md#5-measure-and-record-observation-tables)
+  - Ivan: Question: Is it possible to disable MMU?
+    - Similar example [RISC-V MMU-less](https://popovicu.com/posts/789-kb-linux-without-mmu-riscv/) - Based on [Micro distro guide](https://popovicu.com/posts/making-a-micro-linux-distro/)
+    - [μClinux](https://en.wikipedia.org/wiki/%CE%9CClinux)
+  - Should we benchmark on RISC-V?  Would it be different?  Yassine, would you mind sending a PR that adds a `docs/minimal-linux/hello-cfs/Dockerfile.step0-cfs-baseline-riscv` ?
+
+**FYI**
+
+- SGL SDK -> cFS build instructions in `meta-aerospace` - Merged [PR #6](https://github.com/elisa-tech/meta-aerospace/pull/6)
+
+- **[#267 Document the automated AArch64/QEMU cabin lights demo](https://github.com/elisa-tech/wg-aerospace/pull/267)**
+  - Martin - Reviewed the embedded demo documentation PR
+  - Planning to merge today, if there is <https://github.com/elisa-tech/wg-aerospace/issues/126#issuecomment-7612427864> feedback, they can send a new PR
+
+- [Ticket: clean up landing page structure](https://github.com/elisa-tech/wg-aerospace/issues/159)
+  - Martin responded and we'd welcome the contribution (same person as #267)
+  - **ACTION:** Matt - Comment on the ticket pointing the contributor to the demos README to follow the Ogma-style structure, via PRs
+  - **ACTION:** Matt - Comment on the "Declare license and DCO plan for developer agreement" ticket with the relevant page/information
+
+- [Kernel minimization effort]: Linux docs
+  - **ACTION:** (no update) Matt - Working through feedback on the Linux patches sent to the kernel doc mailing list - <https://github.com/matthew-l-weber/linux/pull/1>
+
+- Flight Software Workshop (FSW) and cFS symposium abstracts submitted
+
+- [GitHub PRs](https://github.com/elisa-tech/wg-aerospace/pulls) still open (#269 merged 11/13)
+  - **[#267 Document the automated AArch64/QEMU cabin lights demo](https://github.com/elisa-tech/wg-aerospace/pull/267)**
+  - [#237 Update cFS demo to use Ogma 1.15.0](https://github.com/elisa-tech/wg-aerospace/pull/237) (draft)
+  - [#231 feat: add ARINC 615A Tool Suite](https://github.com/elisa-tech/wg-aerospace/pull/231)
+  - [#148 docs: add GodelEDGE onboard satellite AI inference product profile](https://github.com/elisa-tech/wg-aerospace/pull/148)
+
 ## 20261204
 
 **Attendance**
