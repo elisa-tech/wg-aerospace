@@ -31,6 +31,10 @@ This document register shall help to find the information you are looking for. D
 - [Aerospace Use Cases - Cabin Lights using NASA cFS](./use-cases/use-case-cabin-lights-cfs.md)
 - [Use-case related items in discussions](https://github.com/elisa-tech/wg-aerospace/discussions?discussions_q=is%3Aopen%20label%3Ause-case)
 
+[Mixed Criticality](./mixed-criticality/xen-mixed-criticality-workshop.md)
+
+- [Requirements](./mixed-criticality/xen-fusa-requirements.md)
+
 ## Demos (with respect to use-cases)
 
 [Demos landing page](./../demos/Readme.md)
@@ -51,6 +55,18 @@ This document register shall help to find the information you are looking for. D
 - [How to measure Kernel SLoC impact of Kernel config changes](./../demos/AvioNix-demo/NixBasedKernelConfig.md)
 - ELISA Seminar: [AvioNix - Infrastructure as Code for Linux in Avionics](https://elisa.tech/event/elisa-seminar-avionix-infrastructure-as-code-for-linux-in-avionics/) (Erin + Wanja, June 23 2026)
   - [Video recording](https://youtu.be/D8H4dBtKCYM)
+
+## Software minimization
+
+[Software Minimization walkthrough](./SoftwareMinimization.md)
+
+- [Hello Init (Practice)](./minimal-linux/HelloInit.md)
+  - [Hello Init Artifacts & Dockerfiles](./minimal-linux/hello-init/README.md)
+- [Hello cFS (minimization applied to NASA cFS)](./minimal-linux/HelloCFS.md)
+  - [Hello cFS Artifacts & Dockerfiles](./minimal-linux/hello-cfs/README.md)
+- [Minimal Kernel Config Analysis (vs Boeing/LFSCS configs)](./minimal-linux/KernelConfigAnalysis.md)
+- [Measuring Linux Kernel Complexity](./minimal-linux/KernelComplexity.md)
+- [Certification Progression](./minimal-linux/CertificationProgression.md)
 
 ## Seminars, talks, and blog posts
 

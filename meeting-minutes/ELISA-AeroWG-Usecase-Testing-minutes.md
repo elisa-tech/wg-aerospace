@@ -8,7 +8,7 @@ Zoom link for call - <https://zoom-lfx.platform.linuxfoundation.org/meeting/9568
 
 **Holiday / Vacations / Conflicts**
 
-- None
+- None.
 
 **Parking lot:**
 
@@ -21,6 +21,373 @@ Zoom link for call - <https://zoom-lfx.platform.linuxfoundation.org/meeting/9568
 **Presentations**
 
 - None
+
+## 20261204
+
+**Attendance**
+
+- Matt Weber - The Boeing Company
+- Martin Halle - Hamburg University of Technology
+- Matthias Schmitz
+- Shefali Sharma
+- Yassine Cherni - GoMyRobot
+- Ivan Perez - KBR @ NASA ARC
+- Leonidas Kosmidis - BSC
+- Rob Woolley - Wind River Systems, Inc.
+
+**Discussion topics**
+
+- [Simulink and cFS/Copilot/OGMA]: cFS/Copilot/OGMA interaction / linking with Simulink
+  - Easy approach to generate / get / implement more complex s/w applications (distributed)
+  - (Sept topic) Ogma simulink diagram -> tree of files/dirs w/ spec (figures out component layout based on a set of models)
+    - Ivan noted progress on analyzing Simulink files for components/connections and generating multiple applications, though work was paused after September
+    - Looking at wiring them together -- needing a diagram with enough complexity to get mapped to functions
+  - Martin clarified his vision for two main approaches:
+    - Implementing simple atomic functions/components directly
+    - Generating wrapper code and interfaces automatically for complex algorithms / distributed applications implemented in Simulink to integrate into cFS
+  - **ACTION:** Martin - Share two example Simulink models with Ivan for testing: one simple logic model with atomic blocks and one with generated embedded C code demonstrating the interface for cFS integration
+
+- **[#267 Document the automated AArch64/QEMU cabin lights demo](https://github.com/elisa-tech/wg-aerospace/pull/267)**
+  - **ACTION:** Martin - Review the embedded demo documentation PR
+
+- SGL SDK -> cFS build instructions & `meta-aerospace`
+  - Matthias gave an update on [PR #6](https://github.com/elisa-tech/meta-aerospace/pull/6) in `meta-aerospace` moving the Gist cFS build and SDK instructions into repo docs, incorporating feedback from Matt on using a pure SDK approach
+  - Discussed challenges running cFS without `sudo` (especially in Docker environments and issues Ivan encountered at NASA); Matthias reported running cFS with QEMU without `sudo` by increasing message queue size and adjusting user limits
+  - Agreed to clean up and merge the current PR first before addressing privilege management issues in smaller iterations
+  - **ACTION:** Matthias - Update [PR #6](https://github.com/elisa-tech/meta-aerospace/pull/6) in `meta-aerospace` with message queue configuration/limits, a troubleshooting/FAQ section (covering `sudo`, capabilities, and shared memory segments), and documentation on binary expectations (e.g., 64-bit RISC-V)
+  - Discuss registering `meta-aerospace`/SGL in the OpenEmbedded Layer Index
+    - bitbake can now query the index (developers and AI would have more then just our website as a path to use)
+    - <https://layers.openembedded.org/layerindex/branch/master/layers/>
+    - Rob submitted an entry for the index (with Matt listed as lead)
+
+- Michael Monaghan shared a NASA pub on Linux use - _I’ve learned this 2019 publication is commonly referenced when choosing an operating system: [Challenges Using Linux as a Real-Time Operating System.](https://ntrs.nasa.gov/citations/20200002390) Perhaps it could drive some commentary. I think our technical fellows and other folks would be very interested in updates or rebuttals._
+
+- [Kernel minimization effort]: cFS/cFE and OSAL option reduction
+  - **ACTION:** Ivan - Investigate which cFE and OSAL options can be disabled
+  - **ACTION:** Matthias - Look into the kernel minimization / syscall-to-kconfig mapping work after completing the `meta-aerospace` PR
+  - **Next steps:** Explore QEMU instruction tracing or `strace` syscall dump for cFS
+    - FYI, this only will show dynamic items, if a path isn't taken, syscalls won't be in the list
+    - **TASK A:** Use
+      <https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/hello-init/Dockerfile.gdb-stub-tracing>
+      as an example to make a cFS dockerfile that dumps the syscall use
+      (i.e. could update/replace the
+      [example next step dockerfile](https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/hello-cfs/Dockerfile.step1-cfs-prune)
+      in helloCfs and pull over the cFS building details from the
+      [first step dockerfile](https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/hello-cfs/Dockerfile.step0-cfs-baseline))
+      - Update the [docs for the new step](https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/HelloCFS.md)
+    - **TASK B:** Generically, make an example of how to make a list of enabled `syscalls` for your running Linux Kernel.
+      - Add new doc under <https://github.com/elisa-tech/wg-aerospace/tree/main/docs/minimal-linux>
+    - **TASK C:** Generically, make an example of how to map `syscalls` to `kconfig` options.
+      - Add new doc under <https://github.com/elisa-tech/wg-aerospace/tree/main/docs/minimal-linux>
+    - **TASK D:** Using the gdb-generated syscall list (TASK A), find what syscalls are not used (Diff the TASK A and B lists)
+      - Update the [docs measurement section for the new step from TASK A to explain how to do this.](https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/HelloCFS.md)
+    - **TASK E:** Map unused syscalls to kconfig options (TASK D list converted to kconfig options)
+      - Update the [docs measurement section for the new step from TASK A to explain how to do this.](https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/HelloCFS.md)
+    - **TASK F:** Review proposed options to disable (use case call)
+    - **TASK G:** Make a 3rd docker file that takes [first step dockerfile](https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/hello-cfs/Dockerfile.step0-cfs-baseline) and uses `./scripts/config` to `-d xyz-kconfig-opt` from TASK F.
+      - Update the [docs metrics table for the new data (new rows for the step added)](https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/HelloCFS.md)
+    - Profit, iterate from this point and compare the TASK G metrics to [existing metrics](https://github.com/elisa-tech/wg-aerospace/blob/main/docs/minimal-linux/HelloCFS.md#5-measure-and-record-observation-tables)
+
+- [Kernel minimization effort]: Linux docs
+  - **ACTION:** Matt - Working through feedback on the Linux patches sent to the kernel doc mailing list - <https://github.com/matthew-l-weber/linux/pull/1>
+
+- Flight Software Workshop (FSW) submissions (abstracts due Dec 4)
+  - Discussed potential abstract submissions on kernel minimization and processor emulation, with both Matt and Leonidas planning to submit abstracts
+  - **ACTION:** Matt - Write and share a Flight Software Workshop abstract submission based on the kernel minimization/emulation work
+  - **ACTION:** Ivan - Review Matt's Flight Software Workshop submission once shared
+
+- [GitHub PRs](https://github.com/elisa-tech/wg-aerospace/pulls) still open (#269 merged 11/13)
+  - **ACTION:** Matt - Merge [#177 Mixed crit workshop](https://github.com/elisa-tech/wg-aerospace/pull/177) (mixed safety papers / AMD work) today
+  - **[#267 Document the automated AArch64/QEMU cabin lights demo](https://github.com/elisa-tech/wg-aerospace/pull/267)**
+  - [#237 Update cFS demo to use Ogma 1.15.0](https://github.com/elisa-tech/wg-aerospace/pull/237) (draft)
+  - [#231 feat: add ARINC 615A Tool Suite](https://github.com/elisa-tech/wg-aerospace/pull/231)
+  - [#148 docs: add GodelEDGE onboard satellite AI inference product profile](https://github.com/elisa-tech/wg-aerospace/pull/148)
+
+## 20261127
+
+**Call not held** (US Thanksgiving week; the meeting was cancelled).
+
+## 20261120
+
+**Attendance**
+
+- Ivan Perez - KBR @ NASA
+- Shefali Sharma
+- Leonidas Kosmidis - BSC
+
+**Discussion topics**
+
+- Call ended early
+  - Matt and Martin were both away, so Ivan and Shefali decided to conclude
+    the meeting early
+  - Leonidas joined later and was traveling, so he could not discuss much;
+    Ivan suggested calling the meeting over
+  - The group agreed the next meeting (11/27) would likely be cancelled due to
+    Thanksgiving, and planned to reconnect in two weeks
+  - **ACTION:** Leonidas - Check whether the next meeting occurrence will be
+    cancelled due to Thanksgiving
+
+## 20261113
+
+**Attendance**
+
+- Matt Weber - The Boeing Company
+- Yassine Cherni - GoMyRobot
+- Martin Halle - Hamburg University of Technology
+- Matthias Schmitz
+- Ivan Perez - KBR @ NASA
+- Shefali Sharma
+- Rob Woolley - Wind River Systems, Inc.
+
+**Discussion topics**
+
+- [Kernel minimization effort]: ELISA HelloInit instructions & PR #257
+  - Martin and Matthias walked through the updated `HelloInit` documentation and
+    QEMU Docker container implementation; verified that line counts match and
+    the containerized workflow is reproducible
+  - Matthias confirmed that Podman works as a drop-in replacement for Docker
+  - Resolved DCO / commit authorship issue on
+    [PR #257 Starting point for kernel minimization effort](https://github.com/elisa-tech/wg-aerospace/pull/257)
+    (supporting [Issue #168](https://github.com/elisa-tech/wg-aerospace/issues/168))
+    and merged it onto `main` via rebase and merge
+
+- Git commit authorship, DCO sign-off, and AI contribution trailers
+  - Discussed DCO requirements: the commit author name/email and `Signed-off-by`
+    trailer must match the contributor's GitHub identity
+  - Martin opened [PR #269](https://github.com/elisa-tech/wg-aerospace/pull/269)
+    to document DCO recovery steps in `Contributing.md` (with follow-up
+    refinement on the author phrasing requested by Rob)
+  - Discussed AI-assisted contribution policies and commit trailers, comparing
+    the Linux Foundation `Assisted-by:` format with the
+    [Yocto Project AI-Assisted Contribution Policy](https://docs.yoctoproject.org/wrynose/contributor-guide/ai-assisted-contribution-policy.html)
+
+- [Kernel minimization effort]: ELISA HelloCFS direct launch as userspace
+  - Walked through `docs/minimal-linux/hello-cfs/Dockerfile.step0-cfs-baseline`
+    demonstrating a prototype that launches cFS statically as the init process
+    without a separate userspace
+  - Addressed static linking and licensing considerations:
+    - Uses a Bootlin `musl` toolchain on x86_64 to avoid static `glibc`/`libm`
+      GPL linking issues (providing a stub `execinfo.h` header) and an Ubuntu
+      cross-toolchain for ARM64
+    - Statically links cFS applications and libraries into `core-cpu1` via
+      `STATIC_APPLIST` and disables the dynamic loader
+      (`OSAL_CONFIG_INCLUDE_DYNAMIC_LOADER`)
+  - Discussed kernel configuration additions needed on top of `tinyconfig` for
+    cFS (POSIX message queues, VFS, staging mount points, and sockets)
+  - Reviewed initial kernel size metrics (~203k SLOC) and the distinction
+    between compiled source metrics and DWARF-linked metrics (using unstripped
+    DWARF debug symbols to identify linked functions before stripping)
+  - Explored ways to further reduce both cFS and kernel footprint:
+    - Disabling unneeded OSAL options in `osal/default_config.cmake` (adjusted
+      via `sample_defs/aarch64-linux_osconfig.cmake`), such as
+      `OSAL_CONFIG_INCLUDE_DNS FALSE`, `OSAL_CONFIG_INCLUDE_DYNAMIC_LOADER`,
+      and bugcheck options
+    - Removing default test applications in `cfe/cmake/mission_defaults.cmake`
+      (`APPEND MISSION_GLOBAL_APPLIST cfe_assert cfe_testcase`)
+    - Using data-driven analysis (`strace` syscall dumps, KCOV, or QEMU
+      instruction tracing) to identify unused kernel features
+  - Yassine, noted `runit` as a minimal option if an init wrapper is needed later for
+    process supervision / automatic restarts
+  - **ACTION:** Ivan - Investigate the cFS/cFE configuration side to identify
+    which cFE and OSAL options can be disabled to further reduce image and
+    kernel requirements
+  - **ACTION:** Explore using QEMU instruction tracing or `strace` to
+    generate a syscall dump for cFS to identify which kernel options can be
+    removed
+
+- SGL SDK -> cFS build instructions & `meta-aerospace`
+  - Discussed transferring the
+    [cFS Yocto SDK build instructions Gist](https://gist.github.com/robwoolley/04ea0872a8ceb6cf7d3fa0ebab180b64#file-gistfile1-txt)
+    into a `docs/` Markdown file referenced from `README.md` in
+    [meta-aerospace](https://github.com/elisa-tech/meta-aerospace)
+  - Added Matthias ([`@mattthias`](https://github.com/mattthias)) to the
+    `meta-aerospace` repository to contribute the documentation PR
+  - Yassine asked whether there are future plans to register
+    `meta-aerospace`/SGL in the
+    [OpenEmbedded Layer Index](https://layers.openembedded.org/layerindex/branch/master/layers/)
+    (potentially targeting the next LTS)
+    - **ACTION:** This is a good question and we should discuss next time
+  - **ACTION:** Matthias - Opening a PR in `meta-aerospace` transferring the
+    SGL/SDK cFS build instructions from the Gist into the repository
+    documentation
+
+**Not discussed / Carryover items**
+
+- [Kernel minimization effort]: Linux docs
+  - **ACTION:** Matt - Working through constructive feedback received on the
+    Linux patches sent to the kernel doc mailing list
+
+- [GitHub PRs](https://github.com/elisa-tech/wg-aerospace/pulls)
+  - **NEW** [#269 Contributing.md: Add DCO fix instructions](https://github.com/elisa-tech/wg-aerospace/pull/269)
+  - **NEW** [#267 Document the automated AArch64/QEMU cabin lights demo](https://github.com/elisa-tech/wg-aerospace/pull/267)
+  - [#237 Update cFS demo to use Ogma 1.15.0](https://github.com/elisa-tech/wg-aerospace/pull/237)
+  - [#231 ARINC 615A Tool Suite](https://github.com/elisa-tech/wg-aerospace/pull/231)
+  - [#177 Mixed crit workshop](https://github.com/elisa-tech/wg-aerospace/pull/177)
+
+- Revisit parking lot items
+  - **ACTION:** Matt - Work on [merging material supporting the Xen Summit talk](https://github.com/elisa-tech/wg-aerospace/pull/177)
+
+---
+
+## 20261106
+
+**Attendance**
+
+- Matt Weber - The Boeing Company
+- Rob Woolley - Wind River Systems, Inc.
+- Ivan Perez - KBR @ NASA
+- Shefali Sharma
+- Martin Halle - Hamburg University of Technology
+- Yassine Cherni - GoMyRobot
+- Leonidas Kosmidis - BSC
+
+**Discussion topics**
+
+- Kernel minimization effort & KCOV documentation
+  - Matt submitted Linux patches for the minimization guide and KCOV
+    documentation to the linux-doc and KCOV mailing lists (addressing
+    clarifications, licensing, and minimization guide)
+    - Discussion/Patches:
+      <https://lore.kernel.org/linux-doc/20261105013823.29741-1-matthew.l.weber@gmail.com/>
+    - PR: <https://github.com/matthew-l-weber/linux/pull/1>
+  - Matt and Ivan updated documentation and Docker files so that the
+    "Hello World" and "Hello Init" examples are fully containerized and
+    reproducible
+  - Matt updated the [Documentation wrt discussion w/ Ivan](https://github.com/elisa-tech/wg-aerospace/blob/develop-kernel-minimization/docs/minimal-linux/HelloInit.md)
+  - Addressed line count measurement discrepancies between builds (one
+    discrepancy was due to using a full defconfig instead of a bottom-up build)
+  - **ACTION:** Matt - Work through constructive feedback received on the
+    Linux patches sent to the kernel doc mailing list
+  - **ACTION:** Ivan - Walk through updated HelloInit documentation and
+    examples to verify line counts match and containerized workflow is
+    reproducible
+
+- cFS integration as init process & Docker build environment
+  - Discussed technical requirements for running cFS as an init process,
+    including a minimal root filesystem containing the `core-cpu1` binary
+    and `cf` directory
+  - Explored static vs dynamic linking to reduce glibc/libm dependencies,
+    and evaluated the MUSL library as a license-compatible alternative
+  - Discussed handling cFS execution / automatic restarts and potential need
+    for an init wrapper to handle mounts before executing cFS
+  - Martin demonstrated a successful run of the sample cFS app in the current
+    environment (with sudo):
+    ```text
+    sudo ./core-cpu1
+    CFE_PSP: Default Reset SubType = 1
+    CFE_PSP: Default CPU ID = 1
+    CFE_PSP: Default Spacecraft ID = 66
+    CFE_PSP: Default CPU Name: cpu1
+    OS_Posix_GetSchedulerParams():208:Policy 1: available, min-max: 1-99
+    OS_Posix_GetSchedulerParams():208:Policy 2: available, min-max: 1-99
+    OS_Posix_TaskAPI_Impl_Init():401:Selected policy 2 for RT tasks, root task = 99
+    CFE_PSP: initializing module 'soft_timebase' with ID 0110ff00
+    CFE_PSP: Instantiated software timebase 'cFS-Master' running at 10000 usec
+    CFE_PSP: initializing module 'timebase_posix_clock' with ID 0110ff01
+    CFE_PSP: Using POSIX monotonic clock as CFE timebase
+    CFE_PSP: initializing module 'eeprom_mmap_file' with ID 0110ff02
+    CFE_PSP: Using MMAP simulated EEPROM implementation
+    CFE_PSP: initializing module 'port_notimpl' with ID 0110ff03
+    CFE_PSP: I/O Port access not implemented
+    CFE_PSP: initializing module 'iodriver' with ID 0110ff04
+    CFE_PSP: initializing module 'linux_sysmon' with ID 0110ff05
+    CFE_PSP: EEPROM Range (2) created: Start Address = F651D4CEE000, Size = 00080000 Status = 0
+    CFE_PSP: initializing module 'endian_api' with ID 0110ff06
+    CFE_PSP: Host CPU Endian=LITTLE
+    CFE_PSP: initializing module 'ram_notimpl' with ID 0110ff07
+    CFE_PSP: Physical RAM access not implemented
+    CFE_PSP: Starting the cFE with a POWER ON reset.
+    CFE_PSP: Clearing out CFE CDS Shared memory segment.
+    CFE_PSP: Clearing out CFE Reset Shared memory segment.
+    CFE_PSP: Clearing out CFE User Reserved Shared memory segment.
+    1980-001-00:13:19.55663 CFE_ES_SetupResetVariables: POWER ON RESET due to Power Cycle (Power Cycle).
+    1980-001-00:13:19.55679 CFE_ES_Main: CFE_ES_Main in EARLY_INIT state
+    Number of addresses returned by backtrace = 1
+    CFE_PSP: CFE_PSP_AttachExceptions called
+    1980-001-00:13:19.55719 CFE_ES_Main: CFE_ES_Main entering CORE_STARTUP state
+    1980-001-00:13:19.55719 CFE_ES_CreateObjects: Starting Object Creation calls.
+    ```
+  - Found option for static app build:
+    ```text
+    #  <cpuname>_STATIC_APPLIST : list of applications to build and statically
+    #       link with the CFE executable.  This is similar to the "APPLIST"
+    #       except the application is built with STATIC linkage, and it is
+    #       included directly when linking the CFE core executable itself.
+    #       No separate application file is generated for these apps.
+    ```
+  - Agreed to use existing ARM toolchain rather than creating full SGL build
+  - Reviewed existing Gist and Docker files as starting point for cFS build
+    sequence:
+    - Baseline Dockerfile:
+      `docs/minimal-linux/hello-cfs/Dockerfile.step0-cfs-baseline`
+    - PR changes reference:
+      <https://github.com/elisa-tech/wg-aerospace/pull/257/changes#diff-bcedf95c727e8451faf9d6a415167f84abdc573545c9192909f4101824d0bf1aR68>
+  - **ACTION:** Matt - Copy CFS build sequence from Gist into the Dockerfile as
+    commented-out steps to provide a starting baseline
+  - **ACTION:** Martin - Continue working on CFS build from Hello CFS Dockerfile
+    baseline, test running CFS as an init process, and report findings/issues
+
+- AI transcription tools discussion
+  - Team discussed inaccuracies in AI speaker identification and noted risks of
+    misattributed meeting statements
+  - Agreed that raw meeting transcripts should not be shared externally
+
+**Not discussed but FYI**
+
+- QEMU instruction introspection for coverage
+  - Carryover ACTION: Rob - Look for the video link on QEMU instruction introspection
+
+- SGL SDK -> cFS build instructions
+
+- [GitHub PRs](https://github.com/elisa-tech/wg-aerospace/pulls)
+  - [#257 Starting point for kernel minimization effort](https://github.com/elisa-tech/wg-aerospace/pull/257)
+  - [#237 Update cFS demo to use Ogma 1.15.0](https://github.com/elisa-tech/wg-aerospace/pull/237)
+  - [#231 ARINC 615A Tool Suite](https://github.com/elisa-tech/wg-aerospace/pull/231)
+  - [#177 Mixed crit workshop](https://github.com/elisa-tech/wg-aerospace/pull/177)
+
+- Revisit parking lot items
+  - ACTION: Matt - Work on [merging material supporting the Xen Summit talk](https://github.com/elisa-tech/wg-aerospace/pull/177)
+
+---
+
+## 20261030
+
+**Attendance**
+
+- Matt Weber - The Boeing Company
+- Yassine Cherni - GoMyRobot
+- Ivan Perez - KBR @ NASA
+- Leonidas Kosmidis - BSC
+- Shefali Sharma
+- Paulpandian Velusamy
+
+**Discussion topics**
+
+- Kernel minimization effort
+  - ACTION: Weber - Need to walk example and check again prior sloc table in helloinit.md, Ivan's live use case walk through in the call had higher values
+  - Continued to walk the HelloInit steps - got through kcov and found a broken assumption as sysfs is off with tiny
+  - [Feedback on Kernel doc update](https://github.com/matthew-l-weber/linux/pull/1)
+  - **ACTION:** Everyone is welcome to start to look at the next step where we take the HelloInit.md process and apply it to cFS
+    - We started to sketch it out here - <https://github.com/elisa-tech/wg-aerospace/pull/257/changes#diff-41fdbdf2764036e2ecb603de8840ec101abe6d24c6f89299eee9b40b345046c3>
+    - And it would take a build sequence like "SGL SDK -> cFS build instructions" we had been working in prior calls as a start
+
+**Not discussed but FYI**
+
+- QEMU instruction introspection for coverage
+  - Carryover ACTION: Rob - Look for the video link on QEMU instruction introspection
+
+- SGL SDK -> cFS build instructions
+
+- [GitHub PRs](https://github.com/elisa-tech/wg-aerospace/pulls)
+  - [#257 Starting point for kernel minimization effort](https://github.com/elisa-tech/wg-aerospace/pull/257)
+  - [#237 Update cFS demo to use Ogma 1.15.0](https://github.com/elisa-tech/wg-aerospace/pull/237)
+  - [#231 ARINC 615A Tool Suite](https://github.com/elisa-tech/wg-aerospace/pull/231)
+  - [#177 Mixed crit workshop](https://github.com/elisa-tech/wg-aerospace/pull/177)
+
+- Revisit parking lot items
+  - ACTION: Matt - Work on [merging material supporting the Xen Summit talk](https://github.com/elisa-tech/wg-aerospace/pull/177)
+
+---
 
 ## 20261023
 
@@ -91,12 +458,12 @@ Zoom link for call - <https://zoom-lfx.platform.linuxfoundation.org/meeting/9568
 
 - Kernel minimization effort
   - ACTION: Need to decide if we look at coverage at the instruction or source code level
-  - ACTION: TESTING!!!  Start here to review [basics of minimizing](https://matthew-l-weber.github.io/linux/admin-guide/kernel-minimization.html)
+  - ACTION: TESTING!!! Start here to review [basics of minimizing](https://matthew-l-weber.github.io/linux/admin-guide/kernel-minimization.html)
   - ACTION: Matt to demo basic app using instructions
 
 - Leonidas presented on ["Faithful Emulation of Space Processors SoCs using Open Source Technologies"](https://onedrive.live.com/?id=%2Fpersonal%2F01b8647ed2301e95%2FDocuments%2FSMC%2DIT%202026%2FKosmidis%5FSpace%5FProcessors%5FQEMU%5FELISA%5FOct%5F2026%2Epdf&listurl=%2Fpersonal%2F01b8647ed2301e95%2FDocuments&ithint=file%2Cpdf&e=taUegA&migratedtospo=true&parent=%2Fpersonal%2F01b8647ed2301e95%2FDocuments%2FSMC%2DIT%202026&redeem=aHR0cHM6Ly8xZHJ2Lm1zL2IvYy8wMWI4NjQ3ZWQyMzAxZTk1L0lRRG1wemF2NkFpdlNvenZoR0FsbnpDcUFjYTlTYmlwaFN0cWx6VTE1VTlTdFZFP2U9dGFVZWdB&ga=1)
 
-- FYI from Matt - Haoda Wang <haoda.wang@columbia.edu>  contacted me with HPSC and fault tolerant research interest.  I've invited him to our weekly calls.
+- FYI from Matt - Haoda Wang <haoda.wang@columbia.edu> contacted me with HPSC and fault tolerant research interest. I've invited him to our weekly calls.
 
 **Not discussed but FYI**
 
