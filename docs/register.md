@@ -23,6 +23,8 @@ This document register shall help to find the information you are looking for. D
 
 [Envisioned product profiles from space and aerospace](./product-profiles.md)
 
+- [GodelEDGE - Onboard Satellite AI Inference](./godeledge-product-profile.md)
+
 ## Aerospace Use Cases
 
 [Aerospace Use Cases landing page](./Aerospace-Uses-Cases.md)
