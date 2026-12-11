@@ -35,8 +35,8 @@ The Aerospace Working Group shall develop use cases to inform and influence Linu
 - Abdi Kitesa
 - Alexey Simonov - TII, UAE
 - Allen Brown - Odyssey Space Research
-- Anshul Makkar - Infinitede
 - Andrew Wilson - L3Harris, BYU, FPGA Zealot
+- Anshul Makkar - Infinitede
 - Arthur Melo Cruz - Mathworks
 - Benjamin Pellieux - Coros Space
 - Bob Pulju - Collins Aerospace
@@ -56,8 +56,8 @@ The Aerospace Working Group shall develop use cases to inform and influence Linu
 - Emmanuel Gravel - Skytrac
 - Gabriele Paoloni - Red Hat
 - Ganapathi N
-- Gaston Gonzalez - VENG
 - Gary Crum - Voyager
+- Gaston Gonzalez - VENG
 - Hiroki Hihara
 - Iain Galloway - NXP Semiconductors
 - Ivan Perez - KBR @ NASA Ames Research Center
@@ -75,10 +75,10 @@ The Aerospace Working Group shall develop use cases to inform and influence Linu
 - Matt Kelly - Boeing
 - Matt Weber - Boeing
 - Matthias Schmitz
+- Merlin Kooshmanian - ESA
 - Michael Epley - Redhat
 - Michael Mahoney - Wind River
 - Michael Monaghan - NASA Goddard
-- Merlin Kooshmanian - ESA
 - Naga - Timesys/Lynx
 - Nick Zajerko-McKee - Vorago Technologies
 - Olivier Charrier - Wind River
@@ -93,8 +93,11 @@ The Aerospace Working Group shall develop use cases to inform and influence Linu
 - Philipp Ahmann - ETAS GmbH
 - Piotr Skrzypek - ESA
 - Qasim Majeed - Siemens
+- Rafael Diaz Cruz
 - Rajesh Kurapati - KMC
 - Ramon Roche - LF
+- Raphael Rohrmüller - University of Stuttgart, Institute for Aircraft Systems
+- Richard Gudino
 - Rob Woolley - Wind River
 - Salim Jalaleddine - Boeing
 - Sam Thompson - Rapita Systems
@@ -102,11 +105,13 @@ The Aerospace Working Group shall develop use cases to inform and influence Linu
 - Sascha Wise - Elodin
 - Scott Salmon - Cesium
 - Shefali Sharma
+- Sheldon Gabriel - Sagrada Engineering Group
 - Steve VanderLeest - Boeing
 - Subhajit Ghosh - Tweaklogic
 - Thomas Gleixner
 - Tim Bird - Sony
 - Tomas Novotny - Czech Aerospace Research Centre
+- Victor Lu
 - Vikash Kodati
 - Walt Miner - Linux Foundation
 - Wanja Zaeske - DLR
