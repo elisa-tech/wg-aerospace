@@ -7,11 +7,16 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 ## Upcoming Events
 
+- **Feb 16-18, 2027** 2027 NASA cFS Symposium, Johnson Space Center Starport, Houston, TX -> [link](https://etd.gsfc.nasa.gov/capabilities/core-flight-system/events/#2027-symposium)
+  - **Abstracts due Dec 11th**
+  - AeroWG submitted "Right-Sizing Linux for a cFS Flight Workload" (same talk as the Flight Software Workshop)
 - **Feb 22, 2027** 9th Workshop on Avionics Systems and Software Engineering (AvioSE), Dortmund, Germany -> [link](https://aviose-workshop.github.io/)
   - NEW Paper Deadline: Dec 01, 2026
 - **Mar 6-13 2027** 48th International IEEE Aerospace Conference 2027, Yellowstone Conference Center, Big Sky MT, USA -> [link](https://www.aeroconf.org/)
 - **March 22–25 2027** Flight Software Workshop -> [link](https://flightsoftware.org/)
-  - **Abstracts due Dec 4th**
+  - **Abstracts due Dec 18th (extended)**
+  - AeroWG submitted "Right-Sizing Linux for a cFS Flight Workload"
+- **Jul 7-9, 2027** OSDI '27 | USENIX, Baltimore, MD -> [link](https://www.usenix.org/conference/osdi27)
 - **Sept 12-16, 2027** DASC Congress, Belfast, Northern Ireland, Europe -> [link](https://dasconline.org/2027/) (Links to be available soon)
 - **Nov 3-6, 2027** iSpaRo / i-SAIRAS Conference, Cologne, Germany
   - Workshop on Open Space Robotics: <https://openrobotics.space/>, deadline 21st October (2min-video or PDF Poster)
@@ -19,6 +24,8 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 ## Recently Past Deadlines/Events
 
+- **(2026) Dec** Open Source Summit Japan 2026
+  - Space Grade Linux (SGL) founding announced: [spacelinux.org](https://spacelinux.org), [announcement](https://www.linkedin.com/posts/the-linux-foundation_opensourcesummit-activity-7536218309000609792-ph_f?utm_source=share&utm_medium=member_desktop&rcm=ACoAAAFEZDMBZEK7gU2dEggM0NjZralDloqTYzM), [Slashdot](https://linux.slashdot.org/story/26/12/09/0715229/linux-reaches-for-the-stars-with-a-new-operating-system-for-spacecraft)
 - **Nov 6-7** Texas Linux Fest -> [link](https://2026.texaslinuxfest.org/)
   - Kate Stewart did a nice intro presentation of the Safe Usage of Linux at the Texas Linux Festival last weekend. The video is up on YouTube now: <https://www.youtube.com/watch?v=163k-BmEPqY>
 - **Oct 4-9** Embedded Systems Week (ESWeek) -> [link](https://esweek.org)
