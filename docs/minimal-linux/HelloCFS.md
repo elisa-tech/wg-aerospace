@@ -7,7 +7,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 This document applies the kernel minimization discipline to the NASA Core Flight
 System (cFS), following the methodology established in [Hello Init (Practice)](./HelloInit.md).
-It provides the initial baseline, pruning workflow, and observation tables for
+It provides the initial baseline, syscall discovery, and observation tables for
 evaluating cFS directly as PID 1 in a minimal Linux environment.
 
 ## Table of Contents
@@ -20,7 +20,7 @@ evaluating cFS directly as PID 1 in a minimal Linux environment.
     - [3.1 Build](#31-build)
     - [3.2 Test](#32-test)
     - [3.3 Measure](#33-measure)
-  - [4. Step 1: Iterative Pruning](#4-step-1-iterative-pruning)
+  - [4. Step 1: Syscall Discovery (QEMU GDB Stub)](#4-step-1-syscall-discovery-qemu-gdb-stub)
     - [4.1 Build](#41-build)
     - [4.2 Test](#42-test)
     - [4.3 Measure](#43-measure)
@@ -31,6 +31,9 @@ evaluating cFS directly as PID 1 in a minimal Linux environment.
     - [5.3 User Space Footprint (Static vs Deployed)](#53-user-space-footprint-static-vs-deployed)
     - [5.4 Runtime Coverage (KCOV) Symbolized Reachability](#54-runtime-coverage-kcov-symbolized-reachability)
   - [Appendix 1. References](#appendix-1-references)
+  - [Appendix 2. Step 1 Syscall Trace Cross-Compare](#appendix-2-step-1-syscall-trace-cross-compare)
+    - [Trace Metrics](#trace-metrics)
+    - [Syscalls Used per C Library](#syscalls-used-per-c-library)
 
 ## 1. Prerequisites
 
@@ -161,29 +164,75 @@ docker run --rm hellocfs-step0 cat /workspace/linux/linked.json > linked-cfs-ste
 
 ---
 
-## 4. Step 1: Iterative Pruning
+## 4. Step 1: Syscall Discovery (QEMU GDB Stub)
 
-Iterates by pruning unused driver classes, bus subsystems, and non-essential kernel layers from the baseline configuration.
+Discovers which system calls cFS issues, as the input for deciding which kernel options can be pruned. It applies the non-intrusive method of [Hello Init, Appendix 2](./HelloInit.md#appendix-2-non-intrusive-syscall-tracing-via-qemu-gdb-stub) ([Dockerfile.gdb-stub-tracing](./hello-init/Dockerfile.gdb-stub-tracing)) to the cFS workload:
+
+- Builds the same kernel as Step 0 and a static cFS (`core-cpu1`) linked against the C library chosen with the `LIBC` build argument. The kernel layers are identical to `Dockerfile.step0-cfs-baseline` and independent of `LIBC`, so Docker builds the kernel once and reuses it for all three scenarios.
+- Launches QEMU paused (`-S -gdb tcp:127.0.0.1:1234`, `nokaslr`) with `-icount shift=0,sleep=off`, so guest time advances with executed instructions instead of host time.
+- Connects host `gdb-multiarch` and traps every EL0 syscall entry at `do_el0_svc`, logging the syscall number (`regs->regs[8]`) and arg0 (`regs->regs[0]`). cFS is the only user space process (PID 1 and its threads), so every captured entry belongs to the cFS workload.
+- Resolves syscall numbers to names from the built kernel's `unistd` header and writes the distinct syscall set with call counts.
+
+> **Why `-icount`:** Without it, every traced syscall stops the guest for the GDB round trip while guest time keeps running. The 10 ms soft timebase thread then consumes the time, a core app does not reach RUNNING within `CFE_PLATFORM_CORE_MAX_STARTUP_MSEC` (30 s), and `CFE_ES_CreateObjects()` calls `CFE_PSP_Panic(CFE_PSP_PANIC_CORE_APP)`, which aborts PID 1. With `-icount`, tracing overhead does not change what cFS sees as elapsed time. GDB also runs with `set breakpoint always-inserted on`, which avoids re-inserting the breakpoints at every stop and speeds up the trace.
+
+> **Limitation:** The trace is dynamic. It lists only syscalls cFS issued during the trace window (boot, init, and early OPERATIONAL state). Paths not exercised in that window (for example ground commands, error handling, processor reset, table loads) do not appear. Treat the list as a lower bound.
+
+Run the whole sequence once for each C library scenario. The same cFS source can issue different syscalls depending on the C library, so each scenario gets its own syscall list:
+
+| `LIBC` value       | C library | User space toolchain                                          | Host requirement |
+| ------------------ | --------- | ------------------------------------------------------------- | ---------------- |
+| `musl` (default)   | musl      | Bootlin `aarch64--musl--stable-2026.08-1`                     | x86_64           |
+| `uclibc`           | uClibc-ng | Bootlin `aarch64--uclibc--stable-2026.08-1`                   | x86_64           |
+| `glibc`            | glibc     | Bootlin `aarch64--glibc--stable-2026.08-1`                    | x86_64           |
 
 ### 4.1 Build
 
+Build one image per C library, tagging each so the results can be compared:
+
 ```sh
-docker build -f docs/minimal-linux/hello-cfs/Dockerfile.step1-cfs-prune -t hellocfs-step1 .
+for libc in musl uclibc glibc; do
+    docker build -f docs/minimal-linux/hello-cfs/Dockerfile.step1-cfs-prune \
+        --build-arg LIBC=$libc -t hellocfs-step1-$libc .
+done
+```
+
+An unsupported `LIBC` value fails the build. All three scenarios use the same Bootlin release (same GCC), so they differ only by C library. The Bootlin toolchains are x86_64 binaries: on other hosts `musl` and `uclibc` fail, and `glibc` falls back to the Ubuntu `aarch64-linux-gnu` toolchain from apt. That is a different GCC, so those results are not directly comparable to x86_64 runs. `metrics.txt` records which toolchain was used.
+
+Every syscall stops the guest at a breakpoint, so cFS runs much slower than in Step 0. The trace window defaults to 300 host seconds and must cover boot, cFS init, and the switch to OPERATIONAL state. The build fails if cFS terminates during the trace, if it does not reach OPERATIONAL, or if the trace lacks `mq_open`. Extend the window if the trace is cut short:
+
+```sh
+docker build -f docs/minimal-linux/hello-cfs/Dockerfile.step1-cfs-prune \
+    --build-arg LIBC=musl --build-arg TRACE_SECONDS=600 -t hellocfs-step1-musl .
 ```
 
 ### 4.2 Test
 
+The container does not boot QEMU interactively. It prints the distinct syscalls captured during the build (`<nr> <name> <count>`):
+
 ```sh
-docker run --rm -it hellocfs-step1
+docker run --rm hellocfs-step1-musl
 ```
 
 ### 4.3 Measure
 
-Display the consolidated pruning metrics:
+Display the trace summary (C library, static ELF size, window, invocations captured, distinct syscalls, and the syscall list) and save the used-syscall names for each scenario:
 
 ```sh
-docker run --rm hellocfs-step1 cat /workspace/metrics.txt
+for libc in musl uclibc glibc; do
+    docker run --rm hellocfs-step1-$libc cat /workspace/metrics.txt
+    docker run --rm hellocfs-step1-$libc cat /workspace/cfs-syscalls-used.names > cfs-syscalls-used.$libc.names
+done
 ```
+
+Output files under `/workspace` in the image:
+
+| File                      | Content                                                                           |
+| ------------------------- | --------------------------------------------------------------------------------- |
+| `cfs-syscalls.log`        | Raw trace, one `syscall=<nr> arg0=<value>` line per syscall entry                 |
+| `cfs-syscalls-used.txt`   | Distinct syscalls used: `<nr> <name> <count>`                                     |
+| `cfs-syscalls-used.names` | Used syscall names only, one per line (input for the unused-syscall diff)         |
+| `syscall-names.txt`       | `<nr> <name>` for every syscall of this kernel's ARM64 table                      |
+| `metrics.txt`             | Formatted summary printed at the end of the build                                 |
 
 ---
 
@@ -209,7 +258,7 @@ Anchoring cFS experiment parameters ensures reviewable and reproducible metrics:
 | **cFS Repository & Pin**  | `https://github.com/nasa/cFS.git` (`ARG CFS_COMMIT=1ca3a956d05348d2dce22447fa5eda74ddd89a55`, Draco `v7.0.2-rc1`) |
 | **Target Architecture**   | `arm64` (`ARCH=arm64`, `CROSS_COMPILE=aarch64-linux-gnu-`)                                                        |
 | **Kernel Toolchain**      | GCC `13.3.0` (`aarch64-linux-gnu-gcc`), GNU ld `2.42` (`binutils-aarch64-linux-gnu`)                              |
-| **User Space Toolchain**  | Bootlin `aarch64--musl--stable-2026.08-1` (GCC `15.3.0`, musl libc; SHA-256 `b388c480a48e...`)                    |
+| **User Space Toolchain**  | Step 0: Bootlin `aarch64--musl--stable-2026.08-1` (GCC `15.3.0`, musl libc; SHA-256 `b388c480a48e...`). Step 1 adds `aarch64--uclibc--stable-2026.08-1` (SHA-256 `0ff5ef22c174...`) and `aarch64--glibc--stable-2026.08-1` (SHA-256 `0213efac9b55...`) via `LIBC` |
 | **SLOC Helper / Counter** | `scripts/kernel-sloc` (SHA-256 `4f83ebd27759f6bff2d696260e665849575d1b31a5940676a57140f8c94e4f40`); `cloc` `1.98` |
 | **Emulator Environment**  | QEMU `8.2.2` (`qemu-system-aarch64`, `-machine virt -cpu cortex-a57`), one vCPU                                   |
 
@@ -218,7 +267,23 @@ Anchoring cFS experiment parameters ensures reviewable and reproducible metrics:
 | Configuration Step          | Adjustment / Kconfig Delta                                                                 | DWARF SLOC  | Compiled Source SLOC    | Raw Image             | Compressed Image (`.gz`) |
 | --------------------------- | ------------------------------------------------------------------------------------------ | ----------- | ----------------------- | --------------------- | ------------------------ |
 | `0. Initial cFS baseline`   | `tinyconfig` + UART + `INITRD` + `FUTEX_PI` + `POSIX_TIMERS`/`MQUEUE` + `SYSVIPC` + `INET` | **203,682** | **538,768** (801 files) | 4,562,952 B (4.56 MB) | 1,865,171 B (1.87 MB)    |
-| `1. Driver & feature prune` | Prune unused driver subsystems                                                             | _Record_    | _Record_                | _Record_              | _Record_                 |
+| `1. Syscall discovery`      | None (trace only, kernel unchanged from Step 0; run for `LIBC=musl`, `uclibc`, `glibc`)    | n/a         | n/a                     | n/a                   | n/a                      |
+
+Record the Step 1 results per C library:
+
+| `LIBC`   | Toolchain (GCC)           | Static ELF (unstripped) | Syscall invocations captured | Distinct syscalls used | Trace status (300 s window)               |
+| -------- | ------------------------- | ----------------------- | ---------------------------- | ---------------------- | ----------------------------------------- |
+| `musl`   | Bootlin musl (`15.3.0`)   | 2,696,256 B (2.70 MB)   | 27,831                       | 46                     | Complete: reached `OPERATIONAL`, no panic |
+| `uclibc` | Bootlin uclibc (`15.3.0`) | 3,093,240 B (3.09 MB)   | 28,887                       | 47                     | Complete: reached `OPERATIONAL`, no panic |
+| `glibc`  | Bootlin glibc (`15.3.0`)  | 3,760,808 B (3.76 MB)   | 26,854                       | 50                     | Complete: reached `OPERATIONAL`, no panic |
+
+The invocation count depends on how much of the 300 s host window remains after `OPERATIONAL` (the timebase and scheduler loops keep running), so it varies between hosts and runs. The distinct syscall set is the comparable value. Together the three sets cover 55 distinct syscalls (full per-syscall table in [Appendix 2](#appendix-2-step-1-syscall-trace-cross-compare)):
+
+- musl only (vs. glibc): `clock_getres`, `clone`, `nanosleep`, `writev`
+- glibc only (vs. musl): `clone3`, `getrandom`, `madvise`, `munmap`, `prlimit64`, `readlinkat`, `rseq`, `set_robust_list`
+- uClibc-ng vs. musl: adds `clock_gettime`, `prlimit64`, `set_robust_list`; drops `nanosleep`, `writev`
+
+> **uClibc-ng note:** cFS compiles with `-std=c99 -D_XOPEN_SOURCE=600`. In that mode the uClibc-ng aarch64 `<bits/stat.h>` declares the `st_*time` fields as `int`, so `struct stat` is 104 bytes while the kernel (`newfstatat`) writes 128. The first `stat()` in OSAL `OS_FileSysMountVolume_Impl()` then fails with `*** stack smashing detected ***`. The Step 1 Dockerfile adds `-D_DEFAULT_SOURCE` for `LIBC=uclibc`, which selects the `timespec` layout that matches the kernel.
 
 ### 5.3 User Space Footprint (Static vs Deployed)
 
@@ -239,7 +304,89 @@ Anchoring cFS experiment parameters ensures reviewable and reproducible metrics:
   (`Documentation/admin-guide/kernel-tailoring.rst`) base build, iterate, evaluate, and measurement method.
 - [Workload Tracing Guide (Draft PR)](https://matthew-l-weber.github.io/linux/admin-guide/workload-tracing.html)
   (`Documentation/admin-guide/workload-tracing.rst`) syscall and kernel-path discovery, including minimal user space.
+- [Hello Init, Appendix 2: Non-Intrusive Syscall Tracing via QEMU GDB Stub](./HelloInit.md#appendix-2-non-intrusive-syscall-tracing-via-qemu-gdb-stub)
+  ([Dockerfile.gdb-stub-tracing](./hello-init/Dockerfile.gdb-stub-tracing)) the method reused by Step 1.
 - [Software Minimization](../SoftwareMinimization.md) — devcontainer setup,
   aerospace framing, and observations.
 - [Hello Init (Practice)](./HelloInit.md) — foundational PID 1 practice walkthrough and measurement baseline.
 - [Kernel Config Analysis](./KernelConfigAnalysis.md) — historical reference configuration comparison.
+
+## Appendix 2. Step 1 Syscall Trace Cross-Compare
+
+Results of [Step 1](#4-step-1-syscall-discovery-qemu-gdb-stub) for each `LIBC` scenario (run 2026-12-11, x86_64 host, `docker run --rm hellocfs-step1-<libc> cat /workspace/metrics.txt`). All three traces reached `OPERATIONAL` without a panic.
+
+### Trace Metrics
+
+| Metric                                   | `musl`                            | `uclibc`                          | `glibc`                           |
+| ---------------------------------------- | --------------------------------- | --------------------------------- | --------------------------------- |
+| User space toolchain (GCC)               | `Bootlin musl (15.3.0)`           | `Bootlin uclibc (15.3.0)`         | `Bootlin glibc (15.3.0)`          |
+| Static ELF (unstripped, bytes)           | 2,696,256                         | 3,093,240                         | 3,760,808                         |
+| Tracing hook                             | `do_el0_svc (ARM64 EL0 SVC trap)` | `do_el0_svc (ARM64 EL0 SVC trap)` | `do_el0_svc (ARM64 EL0 SVC trap)` |
+| Trace window                             | `300 s`                           | `300 s`                           | `300 s`                           |
+| Syscall invocations captured             | 27,831                            | 28,887                            | 26,854                            |
+| Distinct syscalls used                   | 46                                | 47                                | 50                                |
+| Syscall numbers in kernel `unistd` table | 328                               | 328                               | 328                               |
+
+### Syscalls Used per C Library
+
+Call counts from `/workspace/cfs-syscalls-used.txt` (ARM64 syscall number, name, invocations during the trace window); `—` means the syscall was not called. 55 distinct syscalls appear across the three scenarios, 42 of them in all three. Counts for the timebase and scheduler loops (for example `clock_nanosleep`, `rt_sigtimedwait`, `futex`) depend on how long the trace ran after `OPERATIONAL`; compare presence, not counts. **Bold** marks a count at least twice the row median (and at least 10 calls higher), where one C library calls the syscall notably more often than the other two.
+
+| Nr  | Syscall                  | `musl` | `uclibc` | `glibc` | Used by            |
+| --- | ------------------------ | -----: | -------: | ------: | ------------------ |
+| 25  | `fcntl`                  |      2 |        2 |       2 | all                |
+| 29  | `ioctl`                  |      1 |        3 |       1 | all                |
+| 34  | `mkdirat`                |      1 |        1 |       1 | all                |
+| 46  | `ftruncate`              |      1 |        1 |       1 | all                |
+| 56  | `openat`                 |      8 |  **443** |      11 | all                |
+| 57  | `close`                  |      8 |        8 |       8 | all                |
+| 62  | `lseek`                  |      3 |        3 |       3 | all                |
+| 63  | `read`                   |    475 |      475 |     475 | all                |
+| 64  | `write`                  |     26 |       84 |      48 | all                |
+| 66  | `writev`                 |     23 |        — |       — | musl only          |
+| 72  | `pselect6`               |    759 |      696 |     745 | all                |
+| 78  | `readlinkat`             |      — |        — |       1 | glibc only         |
+| 79  | `newfstatat`             |      6 |        6 |       6 | all                |
+| 96  | `set_tid_address`        |      1 |        1 |       1 | all                |
+| 98  | `futex`                  |  4,043 |    3,245 |   4,133 | all                |
+| 99  | `set_robust_list`        |      — |       15 |      15 | uclibc, glibc only |
+| 101 | `nanosleep`              |      1 |        — |       — | musl only          |
+| 107 | `timer_create`           |      1 |        1 |       1 | all                |
+| 110 | `timer_settime`          |      1 |        1 |       1 | all                |
+| 113 | `clock_gettime`          |      — |    6,760 |       — | uclibc only        |
+| 114 | `clock_getres`           |      1 |        1 |       — | musl, uclibc only  |
+| 115 | `clock_nanosleep`        |     87 |  **228** |      94 | all                |
+| 119 | `sched_setscheduler`     |     15 |       15 |      15 | all                |
+| 120 | `sched_getscheduler`     |      1 |        1 |       1 | all                |
+| 121 | `sched_getparam`         |      1 |        1 |       1 | all                |
+| 122 | `sched_setaffinity`      |      5 |        5 |       5 | all                |
+| 123 | `sched_getaffinity`      |      1 |        1 |       1 | all                |
+| 125 | `sched_get_priority_max` |      2 |       30 |      16 | all                |
+| 126 | `sched_get_priority_min` |      2 |       30 |      16 | all                |
+| 134 | `rt_sigaction`           |     15 |       18 |      16 | all                |
+| 135 | `rt_sigprocmask`         |     50 |        3 |      45 | all                |
+| 137 | `rt_sigtimedwait`        | 14,486 |   11,791 |  13,801 | all                |
+| 167 | `prctl`                  |     12 |       12 |      12 | all                |
+| 172 | `getpid`                 |     10 |   **24** |      10 | all                |
+| 175 | `geteuid`                |      3 |        3 |       3 | all                |
+| 177 | `getegid`                |      1 |        1 |       1 | all                |
+| 180 | `mq_open`                |     10 |       10 |      10 | all                |
+| 181 | `mq_unlink`              |     10 |       10 |      10 | all                |
+| 182 | `mq_timedsend`           |  1,147 |      830 |   1,094 | all                |
+| 183 | `mq_timedreceive`        |  6,556 |    4,070 |   6,178 | all                |
+| 194 | `shmget`                 |      3 |        3 |       3 | all                |
+| 196 | `shmat`                  |      3 |        3 |       3 | all                |
+| 198 | `socket`                 |      1 |        1 |       1 | all                |
+| 200 | `bind`                   |      1 |        1 |       1 | all                |
+| 208 | `setsockopt`             |      1 |        1 |       1 | all                |
+| 214 | `brk`                    |      2 |        5 |       4 | all                |
+| 215 | `munmap`                 |      — |        — |       3 | glibc only         |
+| 220 | `clone`                  |     14 |       14 |       — | musl, uclibc only  |
+| 222 | `mmap`                   |     17 |       15 |      17 | all                |
+| 226 | `mprotect`               |     14 |       14 |      17 | all                |
+| 233 | `madvise`                |      — |        — |       3 | glibc only         |
+| 261 | `prlimit64`              |      — |        1 |       2 | uclibc, glibc only |
+| 278 | `getrandom`              |      — |        — |       2 | glibc only         |
+| 293 | `rseq`                   |      — |        — |       1 | glibc only         |
+| 435 | `clone3`                 |      — |        — |      14 | glibc only         |
+
+> **vDSO calls are not traced:** musl and glibc service `clock_gettime` through the vDSO, which runs in user space and never enters `do_el0_svc`, so the call is missing from their lists. The uClibc-ng build makes the real syscall (6,760 calls). Treat vDSO-backed calls (`clock_gettime`, `gettimeofday`, `clock_getres`) as used by every scenario when mapping syscalls to kconfig options. The uClibc-ng build also opens files far more often (`openat` 443 vs. 8 and 11).
