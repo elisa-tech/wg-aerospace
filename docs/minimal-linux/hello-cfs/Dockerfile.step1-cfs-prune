@@ -1,13 +1,41 @@
 # SPDX-License-Identifier: CC-BY-SA-4.0
-# Hello cFS - Step 1: Driver Pruning Iteration
+# Hello cFS - Step 1: Syscall Discovery via QEMU GDB Stub
 #
-# This Dockerfile evaluates pruning unused driver subsystems from the cFS baseline kernel.
+# This Dockerfile applies the non-intrusive syscall tracing method of
+# docs/minimal-linux/hello-init/Dockerfile.gdb-stub-tracing (see the
+# "Tracing a minimal user space" scenario in
+# Documentation/admin-guide/workload-tracing.rst) to the NASA cFS workload:
+# - Builds the same kernel as Step 0 and a static cFS (core-cpu1) linked against
+#   the C library selected with --build-arg LIBC=musl|uclibc|glibc (default musl).
+#   The kernel is independent of LIBC, so its layers are cached and shared by all
+#   three scenarios; only the toolchain and later layers are rebuilt per LIBC.
+# - Launches QEMU paused ('-S -gdb tcp:127.0.0.1:1234') with 'nokaslr' and
+#   '-icount shift=0,sleep=off' so guest time follows executed instructions
+#   (see "Why -icount" below).
+# - Connects host 'gdb-multiarch' and traps every EL0 syscall entry in
+#   'do_el0_svc', logging the syscall number (regs->regs[8]) and arg0
+#   (regs->regs[0]). cFS is the only user-space process (PID 1 and its
+#   threads), so every captured entry belongs to the cFS workload.
+# - Resolves ARM64 syscall numbers to names from the built kernel's unistd
+#   header and writes the distinct syscall set with call counts.
+#
+# Usage (run the same sequence once per C library, tag each image):
+#   docker build -f docs/minimal-linux/hello-cfs/Dockerfile.step1-cfs-prune \
+#       --build-arg LIBC=musl   -t hellocfs-step1-musl .
+#   docker build ... --build-arg LIBC=uclibc -t hellocfs-step1-uclibc .
+#   docker build ... --build-arg LIBC=glibc  -t hellocfs-step1-glibc .
+#
+# Limitation: the trace is dynamic. It lists only syscalls that cFS issued
+# during the trace window (boot, init, and early OPERATIONAL state). Paths not
+# exercised in this window (e.g. ground commands, error handling, processor
+# reset, table loads) do not appear. Treat the list as a lower bound.
 
 ARG BASE_IMAGE=ubuntu:24.04
 FROM ${BASE_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+# Install cross-compilation toolchain, QEMU emulator, and build dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     file \
@@ -33,30 +61,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Pinned kernel, cFS, SLOC helper, and Bootlin musl toolchain provenance anchors
+# Pinned kernel, cFS, SLOC helper, and Bootlin musl/uClibc-ng/glibc toolchain provenance anchors
 ARG KERNEL_REPO=https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux-stable.git
 ARG KERNEL_TAG=v7.3-rc5
 ARG CFS_REPO=https://github.com/nasa/cFS.git
 ARG CFS_COMMIT=1ca3a956d05348d2dce22447fa5eda74ddd89a55
+
 ARG BOOTLIN_MUSL_URL=https://toolchains.bootlin.com/downloads/releases/toolchains/aarch64/tarballs/aarch64--musl--stable-2026.08-1.tar.xz
 ARG BOOTLIN_MUSL_SHA256=b388c480a48e8e9f9b99e3d14e69219c4d61e5a2424a82faecb88a015b781a60
+ARG BOOTLIN_UCLIBC_URL=https://toolchains.bootlin.com/downloads/releases/toolchains/aarch64/tarballs/aarch64--uclibc--stable-2026.08-1.tar.xz
+ARG BOOTLIN_UCLIBC_SHA256=0ff5ef22c17463e9135eacddf95aa0b04e50d6328b848e488c739d0c7403da7c
+ARG BOOTLIN_GLIBC_URL=https://toolchains.bootlin.com/downloads/releases/toolchains/aarch64/tarballs/aarch64--glibc--stable-2026.08-1.tar.xz
+ARG BOOTLIN_GLIBC_SHA256=0213efac9b5577f20d58de9431960a191347ffc2257b27ffe7250522bf1f7867
 ARG SLOC_HELPER_URL=https://raw.githubusercontent.com/matthew-l-weber/linux/398a7781b2ddd81b8fcf809a019209a32c883c8d/scripts/kernel-sloc
 ARG SLOC_HELPER_SHA256=4f83ebd27759f6bff2d696260e665849575d1b31a5940676a57140f8c94e4f40
 
 WORKDIR /workspace
-
-# Install Bootlin aarch64 musl toolchain on x86_64 hosts for static linking without
-# LGPL static-linking constraints; on non-x86_64 hosts, CMake falls back to the
-# Ubuntu aarch64 toolchain installed via apt.
-RUN mkdir -p /opt/aarch64-toolchain \
-    && if [ "$(uname -m)" = "x86_64" ]; then \
-        wget -q -O /tmp/musl-toolchain.tar.xz "${BOOTLIN_MUSL_URL}" \
-        && printf "%s  %s\n" "${BOOTLIN_MUSL_SHA256}" /tmp/musl-toolchain.tar.xz | sha256sum -c - \
-        && tar -xf /tmp/musl-toolchain.tar.xz -C /opt/aarch64-toolchain --strip-components=1 \
-        && rm /tmp/musl-toolchain.tar.xz \
-        && printf '#ifndef _EXECINFO_H\n#define _EXECINFO_H\nstatic inline int backtrace(void **buffer, int size) { (void)buffer; (void)size; return 0; }\n#endif\n' \
-           > /opt/aarch64-toolchain/aarch64-buildroot-linux-musl/sysroot/usr/include/execinfo.h; \
-    fi
 
 # Retrieve and install kernel-sloc globally
 RUN wget -q -O /usr/local/bin/kernel-sloc "${SLOC_HELPER_URL}" \
@@ -84,8 +104,18 @@ ENV ARCH=arm64
 ENV CROSS_COMPILE=aarch64-linux-gnu-
 
 # ------------------------------------------------------------------------------
-# Configure & Build Kernel (Step 1 Pruning Outline)
+# Configure & Build Kernel Baseline for cFS
 # ------------------------------------------------------------------------------
+# Documented Kconfig additions above tinyconfig required for NASA cFS PID 1 boot:
+# - PRINTK, TTY, SERIAL_AMBA_PL011, SERIAL_AMBA_PL011_CONSOLE: QEMU virt UART console output
+# - BINFMT_ELF, BLK_DEV_INITRD: execute ELF PID 1 (/init) from cpio initramfs
+# - FUTEX, RT_MUTEXES (selects FUTEX_PI): required by OS_Posix_TableMutex_Init()
+#   which initializes OSAL table mutexes with PTHREAD_PRIO_INHERIT (FUTEX_LOCK_PI)
+# - POSIX_TIMERS: required by cFS OSAL/PSP timebase_posix_clock (clock_gettime / timer_create)
+# - POSIX_MQUEUE: required by cFS OSAL message queues (mq_open / mq_send / mq_receive)
+# - SHMEM, TMPFS, SYSVIPC: required by CFE_PSP (shmget/shmat for CDS, Reset, and User
+#   Reserved shared memory segments) and OSAL volatile volume backing (/tmp)
+# - NET, INET: required by cFS CI_LAB / TO_LAB UDP command and telemetry sockets
 WORKDIR /workspace/linux
 RUN make tinyconfig \
     && ./scripts/config \
@@ -102,13 +132,66 @@ RUN make tinyconfig \
     && make -j"$(nproc)" Image Image.gz
 
 # ------------------------------------------------------------------------------
+# Select C Library & Install User Space Toolchain (per LIBC scenario)
+# ------------------------------------------------------------------------------
+# LIBC selects the C library cFS is statically linked against. All three use the
+# same Bootlin toolchain release (same GCC), so the scenarios differ only by libc:
+# - musl  : Bootlin aarch64 musl toolchain
+# - uclibc: Bootlin aarch64 uClibc-ng toolchain
+# - glibc : Bootlin aarch64 glibc toolchain
+# The Bootlin toolchains are x86_64 binaries. On other hosts only LIBC=glibc is
+# supported, using the Ubuntu aarch64-linux-gnu toolchain from apt (a different
+# GCC, so those results are not directly comparable to x86_64 runs). musl/uclibc
+# fail there rather than silently falling back. The toolchain used is recorded in
+# /workspace/toolchain-source.txt.
+# Declared after the kernel build so changing LIBC does not rebuild the kernel.
+ARG LIBC=musl
+RUN case "${LIBC}" in \
+        musl)   TC_URL="${BOOTLIN_MUSL_URL}";   TC_SHA="${BOOTLIN_MUSL_SHA256}" ;; \
+        uclibc) TC_URL="${BOOTLIN_UCLIBC_URL}"; TC_SHA="${BOOTLIN_UCLIBC_SHA256}" ;; \
+        glibc)  TC_URL="${BOOTLIN_GLIBC_URL}";  TC_SHA="${BOOTLIN_GLIBC_SHA256}" ;; \
+        *) echo "Unsupported LIBC='${LIBC}' (use musl, uclibc, or glibc)" >&2; exit 1 ;; \
+    esac \
+    && if [ "$(uname -m)" = "x86_64" ]; then \
+        mkdir -p /opt/aarch64-toolchain \
+        && wget -q -O /tmp/toolchain.tar.xz "${TC_URL}" \
+        && printf "%s  %s\n" "${TC_SHA}" /tmp/toolchain.tar.xz | sha256sum -c - \
+        && tar -xf /tmp/toolchain.tar.xz -C /opt/aarch64-toolchain --strip-components=1 \
+        && rm /tmp/toolchain.tar.xz \
+        && SYSROOT=$(echo /opt/aarch64-toolchain/aarch64-buildroot-linux-*/sysroot) \
+        && if [ ! -f "${SYSROOT}/usr/include/execinfo.h" ]; then \
+            printf '#ifndef _EXECINFO_H\n#define _EXECINFO_H\nstatic inline int backtrace(void **buffer, int size) { (void)buffer; (void)size; return 0; }\n#endif\n' \
+               > "${SYSROOT}/usr/include/execinfo.h"; \
+        fi \
+        && echo "Bootlin ${LIBC} ($(/opt/aarch64-toolchain/bin/aarch64-linux-gcc -dumpfullversion))" > /workspace/toolchain-source.txt; \
+    elif [ "${LIBC}" = "glibc" ]; then \
+        echo "Ubuntu aarch64-linux-gnu glibc ($(aarch64-linux-gnu-gcc -dumpfullversion))" > /workspace/toolchain-source.txt; \
+    else \
+        echo "LIBC=${LIBC} needs the x86_64 Bootlin toolchain; only LIBC=glibc is supported on $(uname -m)" >&2; exit 1; \
+    fi
+
+# ------------------------------------------------------------------------------
 # cFS Environment Setup & Static Cross-Compilation (arm64_linux target)
+# References:
+# - demos/docs/Build-cFS.md (and demos/copilot/src/cfs/scripts/)
+# - Starting around line 159 which uses a toolchain that's been built
+#   - https://gist.github.com/robwoolley/04ea0872a8ceb6cf7d3fa0ebab180b64
+#   - Additional fixup example -  https://gist.github.com/robwoolley/e7cd0c221cff1967b9ead2580a9fc46f
+# - cfe/docs/README_static_app_linkage.md (OSAL static loader + STATIC_APPLIST)
+# uClibc-ng workaround: cFS compiles with '-std=c99 -D_XOPEN_SOURCE=600'. In
+# that mode the uClibc-ng aarch64 <bits/stat.h> declares the st_*time fields as
+# 'int', so 'struct stat' is 104 bytes while the kernel (newfstatat) writes 128.
+# Every stat() then overruns the caller's buffer, and OSAL
+# OS_FileSysMountVolume_Impl() aborts with "*** stack smashing detected ***".
+# -D_DEFAULT_SOURCE selects the timespec layout, which matches the kernel.
+# - If there are OSAL items that need tailored, adjust the `sample_defs/aarch64-linux_osconfig.cmake`
+#   to append them, e.g. line editing `OSAL_CONFIG_INCLUDE_DYNAMIC_LOADER` below
 # ------------------------------------------------------------------------------
 WORKDIR /workspace/cFS
 RUN if [ "$(uname -m)" = "x86_64" ]; then \
         CFS_CC="/opt/aarch64-toolchain/bin/aarch64-linux-gcc"; \
         CFS_CXX="/opt/aarch64-toolchain/bin/aarch64-linux-g++"; \
-        CFS_SYSROOT="/opt/aarch64-toolchain/aarch64-buildroot-linux-musl/sysroot"; \
+        CFS_SYSROOT=$(echo /opt/aarch64-toolchain/aarch64-buildroot-linux-*/sysroot); \
     else \
         CFS_CC="/usr/bin/aarch64-linux-gnu-gcc"; \
         CFS_CXX="/usr/bin/aarch64-linux-gnu-g++"; \
@@ -127,14 +210,20 @@ RUN if [ "$(uname -m)" = "x86_64" ]; then \
     && sed -i "s|SET(CMAKE_CXX_COMPILER.*|SET(CMAKE_CXX_COMPILER \"${CFS_CXX}\")|" sample_defs/toolchain-aarch64-linux.cmake \
     && sed -i "s|SET(CMAKE_FIND_ROOT_PATH\t.*|SET(CMAKE_FIND_ROOT_PATH \"${CFS_SYSROOT}\")|" sample_defs/toolchain-aarch64-linux.cmake \
     && printf '\nSET(CMAKE_EXE_LINKER_FLAGS "-static")\nSET(START_WHOLE_ARCHIVE "-Wl,--whole-archive")\nSET(STOP_WHOLE_ARCHIVE "-Wl,--no-whole-archive")\n' >> sample_defs/toolchain-aarch64-linux.cmake \
+    && if [ "${LIBC}" = "uclibc" ]; then \
+        printf '\nSET(CMAKE_C_FLAGS_INIT "-D_DEFAULT_SOURCE")\n' >> sample_defs/toolchain-aarch64-linux.cmake; \
+    fi \
     && cp sample_defs/riscv64-poky-linux_osconfig.cmake sample_defs/aarch64-linux_osconfig.cmake \
     && printf '\nset(OSAL_CONFIG_INCLUDE_DYNAMIC_LOADER FALSE)\nset(OSAL_CONFIG_INCLUDE_STATIC_LOADER TRUE)\n' >> sample_defs/aarch64-linux_osconfig.cmake \
     && make arm64_linux.prep \
     && make -j"$(nproc)" arm64_linux.install
 
+
 # ------------------------------------------------------------------------------
-# Stage Static cFS Workload & Tables into Initramfs
+# Stage Static cFS Workload & Tables into Initramfs (same as Step 0)
 # ------------------------------------------------------------------------------
+# Note: OS_FileSysStartVolume_Impl() requires a writable /tmp or /dev/shm directory
+# in the rootfs to back volatile RAM volumes (/ram).
 COPY docs/minimal-linux/hello-cfs /workspace/src
 WORKDIR /workspace
 RUN mkdir -p rootfs/tmp rootfs/dev/shm \
@@ -143,29 +232,120 @@ RUN mkdir -p rootfs/tmp rootfs/dev/shm \
     && ( cd rootfs && find . | cpio -o -H newc ) | gzip > initramfs-cfs.cpio.gz
 
 # ------------------------------------------------------------------------------
-# Measure Metrics & Generate Summary Report
+# Install Host Debugger
 # ------------------------------------------------------------------------------
+# Installed here, not in the first apt layer, so that the layers through the
+# kernel build stay identical to Dockerfile.step0-cfs-baseline and are cached.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gdb-multiarch \
+    && rm -rf /var/lib/apt/lists/*
+
+# Why -icount: without it, guest time follows host time. Every traced syscall
+# stops the guest for the gdb round trip, so guest work slows down while guest
+# time keeps running. The 10 ms soft timebase thread then fires thousands of
+# times while the core apps barely run, CFE_ES_MainTaskSyncDelay() exceeds
+# CFE_PLATFORM_CORE_MAX_STARTUP_MSEC (30 s), and cFS calls
+# CFE_PSP_Panic(CFE_PSP_PANIC_CORE_APP) -> abort(). With
+# '-icount shift=0,sleep=off', guest time advances 1 ns per executed
+# instruction (and skips ahead when idle), so tracing overhead does not change
+# what cFS sees as elapsed time.
+# 'set breakpoint always-inserted on' keeps gdb from removing and re-inserting
+# its breakpoints at every stop, which makes the trace much faster.
+#
+# Trace window in host seconds. The window must cover boot, cFS init, and the
+# switch to OPERATIONAL state; the build fails if it does not.
+ARG TRACE_SECONDS=300
+
+# ------------------------------------------------------------------------------
+# Execute QEMU with GDB Stub & Trap Syscalls
+# ------------------------------------------------------------------------------
+# 1. Launch QEMU paused (-S) with GDB server listening on port 1234
+# 2. Connect gdb-multiarch, set temporary breakpoint on kernel_init, then trap
+#    do_el0_svc and log one line per syscall entry to cfs-syscalls.log
 WORKDIR /workspace
-RUN aarch64-linux-gnu-strip -o /tmp/core-cfs-stripped rootfs/init \
-    && /usr/local/bin/kernel-sloc --report /workspace/cfs-compiled.json kernel /workspace/cFS/build-arm64_linux/aarch64-linux/default_cpu1 > /workspace/cfs-sloc-compiled.txt \
-    && CROSS_COMPILE=aarch64-linux-gnu- /usr/local/bin/kernel-sloc --report /workspace/cfs-linked.json dwarf /workspace/rootfs/init > /workspace/cfs-sloc-dwarf.txt \
-    && cd /workspace/linux \
-    && CROSS_COMPILE=aarch64-linux-gnu- /usr/local/bin/kernel-sloc --report linked.json dwarf vmlinux > sloc-dwarf.txt \
-    && ( python3 scripts/clang-tools/gen_compile_commands.py || true ) \
-    && ( /usr/local/bin/kernel-sloc --report compiled.json kernel . > sloc-compiled.txt || true ) \
-    && { \
-        echo "=== Step 1: Driver Pruning Metrics ==="; \
-        printf "%-32s: %s\n" "cFS DWARF Linked SLOC" "$(cat /workspace/cfs-sloc-dwarf.txt) lines"; \
-        printf "%-32s: %s\n" "cFS Compiled Source SLOC" "$(cat /workspace/cfs-sloc-compiled.txt) lines"; \
-        printf "%-32s: %s\n" "Raw static ELF size" "$(stat -c%s /workspace/rootfs/init) bytes"; \
-        printf "%-32s: %s\n" "Stripped static ELF size" "$(stat -c%s /tmp/core-cfs-stripped) bytes"; \
-        printf "%-32s: %s\n" "Initramfs archive size" "$(stat -c%s /workspace/initramfs-cfs.cpio.gz) bytes"; \
-        printf "%-32s: %s\n" "Kernel DWARF Linked SLOC" "$(cat /workspace/linux/sloc-dwarf.txt) lines"; \
-        printf "%-32s: %s\n" "Kernel Compiled Source SLOC" "$(cat /workspace/linux/sloc-compiled.txt 2>/dev/null || echo 'N/A') lines"; \
-        printf "%-32s: %s\n" "Raw kernel Image size" "$(stat -c%s /workspace/linux/arch/arm64/boot/Image) bytes"; \
-        printf "%-32s: %s\n" "Compressed Image.gz size" "$(stat -c%s /workspace/linux/arch/arm64/boot/Image.gz) bytes"; \
+RUN printf '%s\n' \
+    'set breakpoint always-inserted on' \
+    'target remote localhost:1234' \
+    'tbreak kernel_init' \
+    'continue' \
+    'set pagination off' \
+    'set logging file /workspace/cfs-syscalls.log' \
+    'set logging overwrite on' \
+    'set logging enabled on' \
+    'break do_el0_svc' \
+    'commands' \
+    'silent' \
+    'printf "syscall=%lu arg0=%#lx\n", regs->regs[8], regs->regs[0]' \
+    'continue' \
+    'end' \
+    'continue' \
+    > /workspace/gdb-trace.cmd
+
+RUN qemu-system-aarch64 -machine virt -cpu cortex-a57 -nographic -icount shift=0,sleep=off \
+        -kernel /workspace/linux/arch/arm64/boot/Image -initrd /workspace/initramfs-cfs.cpio.gz \
+        -append 'console=ttyAMA0 init=/init nokaslr' -S -gdb tcp:127.0.0.1:1234 > /workspace/qemu-gdb.log 2>&1 & \
+    QEMU_PID=$! \
+    && sleep 2 \
+    && ( timeout "${TRACE_SECONDS}s" gdb-multiarch /workspace/linux/vmlinux -x /workspace/gdb-trace.cmd --batch \
+         > /workspace/gdb-stdout.log 2>&1 || true ) \
+    && kill -9 $QEMU_PID 2>/dev/null || true
+
+# Fail the build if cFS terminated (kernel panic on PID 1 exit), or unless cFS
+# reached OPERATIONAL state inside the trace window and the trace shows a cFS-specific syscall (mq_open = 180, used by the
+# OSAL message queues of the Software Bus).
+RUN if grep -q 'Attempted to kill init' /workspace/qemu-gdb.log; then \
+        echo "cFS (PID 1) terminated during the trace (LIBC=${LIBC}); see the console log:" >&2; \
+        grep -v '^$' /workspace/qemu-gdb.log | tail -n 15 >&2; exit 1; \
+    fi \
+    && if ! grep -q 'entering OPERATIONAL state' /workspace/qemu-gdb.log; then \
+        echo "cFS did not reach OPERATIONAL state within ${TRACE_SECONDS}s;" \
+             "rebuild with a larger --build-arg TRACE_SECONDS" >&2; \
+        tail -n 40 /workspace/qemu-gdb.log; exit 1; \
+    fi \
+    && if ! grep -q '^syscall=180 ' /workspace/cfs-syscalls.log; then \
+        echo "Trace does not contain mq_open (180)" >&2; \
+        tail -n 40 /workspace/gdb-stdout.log; exit 1; \
+    fi
+
+# ------------------------------------------------------------------------------
+# Resolve Syscall Numbers & Build the Distinct Syscall Set
+# ------------------------------------------------------------------------------
+# arm64 uses the generic syscall table. The build generates unistd_64.h from it;
+# fall back to the asm-generic header (with __NR3264_* names) if it is missing.
+# Outputs:
+# - syscall-names.txt      : "<nr> <name>" for every syscall of this kernel
+# - cfs-syscalls-used.txt  : "<nr> <name> <count>" for each syscall cFS issued
+# - cfs-syscalls-used.names: syscall names only, one per line (input for the
+#                            unused-syscall diff of the next step)
+RUN UNISTD=/workspace/linux/arch/arm64/include/generated/uapi/asm/unistd_64.h; \
+    [ -f "$UNISTD" ] || UNISTD=/workspace/linux/include/uapi/asm-generic/unistd.h; \
+    sed -nE 's/^#define __NR(3264)?_([a-z0-9_]+)[[:space:]]+([0-9]+).*/\3 \2/p' "$UNISTD" \
+        | awk '$2 != "syscalls"' | sort -n -u -k1,1 > /workspace/syscall-names.txt \
+    && sed -nE 's/^syscall=([0-9]+) .*/\1/p' /workspace/cfs-syscalls.log | sort -n | uniq -c \
+        | awk 'NR == FNR { name[$1] = $2; next } \
+               { nr = $2; printf "%-4s %-24s %s\n", nr, ((nr in name) ? name[nr] : "unknown"), $1 }' \
+              /workspace/syscall-names.txt - \
+        > /workspace/cfs-syscalls-used.txt \
+    && awk '{ print $2 }' /workspace/cfs-syscalls-used.txt | sort > /workspace/cfs-syscalls-used.names
+
+# ------------------------------------------------------------------------------
+# Format Syscall Trace Report
+# ------------------------------------------------------------------------------
+RUN { \
+        echo "=== Step 1: cFS Syscall Discovery (QEMU GDB Stub) ==="; \
+        printf "%-32s: %s\n" "PID 1 Binary" "core-cpu1 (static cFS)"; \
+        printf "%-32s: %s\n" "C Library" "${LIBC}"; \
+        printf "%-32s: %s\n" "User Space Toolchain" "$(cat /workspace/toolchain-source.txt)"; \
+        printf "%-32s: %s\n" "Static ELF Size" "$(stat -c%s /workspace/rootfs/init) bytes"; \
+        printf "%-32s: %s\n" "Tracing Hook" "do_el0_svc (ARM64 EL0 SVC trap)"; \
+        printf "%-32s: %s s\n" "Trace Window" "${TRACE_SECONDS}"; \
+        printf "%-32s: %s\n" "Syscall Invocations Captured" "$(grep -c '^syscall=' /workspace/cfs-syscalls.log)"; \
+        printf "%-32s: %s\n" "Distinct Syscalls Used" "$(wc -l < /workspace/cfs-syscalls-used.txt)"; \
+        printf "%-32s: %s\n" "Syscall Numbers In unistd Table" "$(wc -l < /workspace/syscall-names.txt)"; \
+        printf "%-32s: %s\n" "Raw Trace Log" "/workspace/cfs-syscalls.log"; \
+        echo ""; \
+        echo "Distinct Syscalls (nr name count):"; \
+        cat /workspace/cfs-syscalls-used.txt; \
     } | tee /workspace/metrics.txt
 
-CMD ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a57", "-nographic", \
-     "-kernel", "/workspace/linux/arch/arm64/boot/Image", "-initrd", "/workspace/initramfs-cfs.cpio.gz", \
-     "-append", "console=ttyAMA0 init=/init"]
+CMD ["cat", "/workspace/cfs-syscalls-used.txt"]
