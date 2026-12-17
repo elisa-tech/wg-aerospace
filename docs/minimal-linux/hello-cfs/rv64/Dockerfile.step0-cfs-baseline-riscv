@@ -1,0 +1,228 @@
+# SPDX-License-Identifier: CC-BY-SA-4.0
+# Hello cFS - Step 0: Initial RV64 cFS Flight Workload Baseline
+#
+# This Dockerfile provides a containerized RV64 baseline for evaluating
+# NASA Core Flight System (cFS) and its OSAL layer directly as PID 1:
+# - Builds a minimal RISC-V 64-bit Linux kernel for QEMU's virt machine.
+# - Statically compiles the cFS core workload using Bootlin's RV64 LP64D musl
+#   toolchain and cFS's existing qemu_yocto_linux configuration preset.
+# - Packages the cFS executable and its runtime files into an initramfs.
+# - Measures linked DWARF SLOC, compiled source SLOC, and image sizes.
+# - Boots the kernel in QEMU to verify cFS initialization and operation.
+#
+# The qemu_yocto_linux name is retained because it is the existing cFS build
+# configuration for this RISC-V target. This Dockerfile does not build Yocto
+# or use a Poky SDK; it supplies a pinned Bootlin/Buildroot toolchain instead.
+
+ARG BASE_IMAGE=ubuntu:24.04
+FROM ${BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install the Linux kernel cross-toolchain, QEMU system emulator, OpenSBI,
+# and the build/measurement dependencies.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    file \
+    gcc-riscv64-linux-gnu \
+    g++-riscv64-linux-gnu \
+    binutils-riscv64-linux-gnu \
+    libc6-dev-riscv64-cross \
+    cmake \
+    bison \
+    flex \
+    libssl-dev \
+    libelf-dev \
+    bc \
+    make \
+    git \
+    cpio \
+    qemu-system-misc \
+    opensbi \
+    cloc \
+    python3 \
+    wget \
+    vim \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pinned kernel, cFS, SLOC helper, and Bootlin RV64 musl toolchain provenance.
+ARG KERNEL_REPO=https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux-stable.git
+ARG KERNEL_TAG=v7.3-rc5
+ARG CFS_REPO=https://github.com/nasa/cFS.git
+ARG CFS_COMMIT=1ca3a956d05348d2dce22447fa5eda74ddd89a55
+ARG BOOTLIN_RISCV64_MUSL_URL=https://toolchains.bootlin.com/downloads/releases/toolchains/riscv64-lp64d/tarballs/riscv64-lp64d--musl--stable-2026.08-1.tar.xz
+ARG BOOTLIN_RISCV64_MUSL_SHA256=747286a6aec5def762a68491a884195a3a415352c76f70140e36eac48c77b73c
+ARG SLOC_HELPER_URL=https://raw.githubusercontent.com/matthew-l-weber/linux/398a7781b2ddd81b8fcf809a019209a32c883c8d/scripts/kernel-sloc
+ARG SLOC_HELPER_SHA256=4f83ebd27759f6bff2d696260e665849575d1b31a5940676a57140f8c94e4f40
+
+WORKDIR /workspace
+
+# Bootlin's prebuilt toolchains are x86_64-hosted. The LP64D ABI matches the
+# riscv64-lp64d toolchain and the RV64GC CPU used by QEMU's virt machine.
+RUN test "$(uname -m)" = "x86_64" \
+    || { echo "The Bootlin RV64 toolchain requires an x86_64 build host" >&2; exit 1; } \
+    && mkdir -p /opt/riscv64-toolchain \
+    && wget -q -O /tmp/riscv64-musl-toolchain.tar.xz "${BOOTLIN_RISCV64_MUSL_URL}" \
+    && printf "%s  %s\n" "${BOOTLIN_RISCV64_MUSL_SHA256}" /tmp/riscv64-musl-toolchain.tar.xz | sha256sum -c - \
+    && tar -xf /tmp/riscv64-musl-toolchain.tar.xz -C /opt/riscv64-toolchain --strip-components=1 \
+    && rm -f /tmp/riscv64-musl-toolchain.tar.xz \
+    && test -x /opt/riscv64-toolchain/bin/riscv64-linux-gcc \
+    && test -x /opt/riscv64-toolchain/bin/riscv64-linux-g++ \
+    && test -d /opt/riscv64-toolchain/riscv64-buildroot-linux-musl/sysroot \
+    && printf '#ifndef _EXECINFO_H\n#define _EXECINFO_H\nstatic inline int backtrace(void **buffer, int size) { (void)buffer; (void)size; return 0; }\n#endif\n' \
+       > /opt/riscv64-toolchain/riscv64-buildroot-linux-musl/sysroot/usr/include/execinfo.h
+
+ENV PATH="/opt/riscv64-toolchain/bin:${PATH}"
+
+# Retrieve and install kernel-sloc globally.
+RUN wget -q -O /usr/local/bin/kernel-sloc "${SLOC_HELPER_URL}" \
+    && printf "%s  %s\n" "${SLOC_HELPER_SHA256}" /usr/local/bin/kernel-sloc | sha256sum -c - \
+    && chmod 0755 /usr/local/bin/kernel-sloc \
+    && git config --global --add safe.directory '*'
+
+# ------------------------------------------------------------------------------
+# Source Checkouts
+# ------------------------------------------------------------------------------
+RUN git clone --depth 1 --branch "${KERNEL_TAG}" "${KERNEL_REPO}" linux
+
+WORKDIR /workspace/linux
+RUN mkdir -p scripts && ln -sf /usr/local/bin/kernel-sloc scripts/kernel-sloc
+
+WORKDIR /workspace
+RUN git clone "${CFS_REPO}" /workspace/cFS \
+    && cd /workspace/cFS \
+    && git checkout "${CFS_COMMIT}" \
+    && git submodule update --init --depth 1 -j 8
+
+ENV ARCH=riscv
+ENV CROSS_COMPILE=riscv64-linux-gnu-
+
+# ------------------------------------------------------------------------------
+# Configure & Build the RV64 Linux Kernel Baseline
+# ------------------------------------------------------------------------------
+# QEMU's virt machine uses an NS16550-compatible UART. These options provide
+# the ttyS0 console and the SBI early console. The remaining options mirror the
+# cFS requirements established by the ARM64 baseline: ELF init, POSIX timers,
+# POSIX message queues, PI futexes, SysV shared memory, tmpfs, and IPv4 networking.
+WORKDIR /workspace/linux
+RUN make tinyconfig \
+    && ./scripts/config \
+       -e ARCH_VIRT \
+       -e PRINTK -e TTY \
+       -e SERIAL_8250 -e SERIAL_8250_CONSOLE -e SERIAL_OF_PLATFORM \
+       -e SERIAL_EARLYCON_RISCV_SBI -e RISCV_SBI_V01 \
+       -e BINFMT_ELF -e BLK_DEV_INITRD -d MODULES \
+       -e FUTEX -e RT_MUTEXES \
+       -e POSIX_TIMERS -e POSIX_MQUEUE \
+       -e SHMEM -e TMPFS -e SYSVIPC \
+       -e NET -e INET \
+       -d DEBUG_INFO_NONE \
+       -e DEBUG_KERNEL -e DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT \
+       -d DEBUG_INFO_BTF -d DEBUG_INFO_SPLIT \
+    && make olddefconfig \
+    && make -j"$(nproc)" Image Image.gz
+
+# ------------------------------------------------------------------------------
+# cFS Environment Setup & Static Cross-Compilation
+# ------------------------------------------------------------------------------
+# cFS's qemu_yocto_linux preset selects riscv64-poky-linux and the matching
+# sample_defs toolchain/osconfig files. Keep the existing preset and OSAL
+# configuration, but replace the Poky SDK compiler settings with Bootlin's
+# riscv64-linux-* compiler wrappers and LP64D musl sysroot.
+#
+# CPU2 is disabled because the bundled second CPU target is MIPS, which is not
+# part of this RV64 baseline. The CPU1 workload is linked statically through
+# OSAL's static loader.
+WORKDIR /workspace/cFS
+RUN printf '%s\n' \
+    'SET(CMAKE_SYSTEM_NAME Linux)' \
+    'SET(CMAKE_SYSTEM_VERSION 5.0)' \
+    'SET(CMAKE_SYSTEM_PROCESSOR riscv64)' \
+    'SET(CMAKE_C_COMPILER "/opt/riscv64-toolchain/bin/riscv64-linux-gcc")' \
+    'SET(CMAKE_CXX_COMPILER "/opt/riscv64-toolchain/bin/riscv64-linux-g++")' \
+    'SET(CMAKE_ASM_COMPILER "/opt/riscv64-toolchain/bin/riscv64-linux-gcc")' \
+    'SET(CMAKE_LINKER "/opt/riscv64-toolchain/bin/riscv64-linux-ld")' \
+    'SET(CMAKE_STRIP "/opt/riscv64-toolchain/bin/riscv64-linux-strip")' \
+    'SET(CMAKE_NM "/opt/riscv64-toolchain/bin/riscv64-linux-nm")' \
+    'SET(CMAKE_AR "/opt/riscv64-toolchain/bin/riscv64-linux-ar")' \
+    'SET(CMAKE_RANLIB "/opt/riscv64-toolchain/bin/riscv64-linux-ranlib")' \
+    'SET(CMAKE_OBJDUMP "/opt/riscv64-toolchain/bin/riscv64-linux-objdump")' \
+    'SET(CMAKE_OBJCOPY "/opt/riscv64-toolchain/bin/riscv64-linux-objcopy")' \
+    'SET(CMAKE_SYSROOT "/opt/riscv64-toolchain/riscv64-buildroot-linux-musl/sysroot")' \
+    'SET(CMAKE_FIND_ROOT_PATH "${CMAKE_SYSROOT}")' \
+    'SET(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)' \
+    'SET(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)' \
+    'SET(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)' \
+    'SET(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)' \
+    'SET(CFE_SYSTEM_PSPNAME pc-linux)' \
+    'SET(CMAKE_C_FLAGS_INIT "-march=rv64gc -mabi=lp64d")' \
+    'SET(CMAKE_CXX_FLAGS_INIT "-march=rv64gc -mabi=lp64d")' \
+    'SET(CMAKE_ASM_FLAGS_INIT "-march=rv64gc -mabi=lp64d")' \
+    'SET(CMAKE_EXE_LINKER_FLAGS "-static -march=rv64gc -mabi=lp64d")' \
+    'SET(START_WHOLE_ARCHIVE "-Wl,--whole-archive")' \
+    'SET(STOP_WHOLE_ARCHIVE "-Wl,--no-whole-archive")' \
+    > sample_defs/toolchain-riscv64-poky-linux.cmake
+
+RUN test -x /opt/riscv64-toolchain/bin/riscv64-linux-gcc \
+    && test -x /opt/riscv64-toolchain/bin/riscv64-linux-g++ \
+    && test -x /opt/riscv64-toolchain/bin/riscv64-linux-strip \
+    && sed -i '/list(APPEND MISSION_CPUNAMES cpu2)/s/^/#/' sample_defs/targets.cmake \
+    && sed -i 's|MISSION_GLOBAL_APPLIST|MISSION_GLOBAL_STATIC_APPLIST|g' sample_defs/targets.cmake \
+    && sed -i '1i set(MISSION_GLOBAL_APPLIST)' sample_defs/targets.cmake \
+    && sed -i 's|SET(cpu1_APPLIST ci_lab to_lab sch_lab)|SET(cpu1_STATIC_APPLIST cfe_assert ci_lab to_lab sch_lab)\nSET(cpu1_STATIC_SYMLIST CFE_Assert_LibInit,ASSERT_LIB SAMPLE_LIB_Init,SAMPLE_LIB SCH_LAB_AppMain,SCH_LAB CI_LAB_AppMain,CI_LAB TO_LAB_AppMain,TO_LAB SAMPLE_APP_Main,SAMPLE_APP LC_AppMain,LC CF_AppMain,CF DS_AppMain,DS FM_AppMain,FM HK_AppMain,HK HS_AppMain,HS SC_AppMain,SC MD_AppMain,MD CS_AppMain,CS)|' sample_defs/targets.cmake \
+    && printf '\nset(OSAL_CONFIG_INCLUDE_DYNAMIC_LOADER FALSE)\nset(OSAL_CONFIG_INCLUDE_STATIC_LOADER TRUE)\n' \
+       >> sample_defs/riscv64-poky-linux_osconfig.cmake \
+    && make qemu_yocto_linux.prep \
+    && make -j"$(nproc)" qemu_yocto_linux.install
+
+# ------------------------------------------------------------------------------
+# Stage Static cFS Workload & Tables into Initramfs
+# ------------------------------------------------------------------------------
+# OS_FileSysStartVolume_Impl() needs a writable /tmp or /dev/shm directory for
+# the volatile RAM volume (/ram). The cFS install tree also contains its /cf
+# runtime files and startup tables.
+COPY docs/minimal-linux/hello-cfs /workspace/src
+WORKDIR /workspace
+RUN mkdir -p rootfs/tmp rootfs/dev/shm \
+    && cp -r /workspace/cFS/build-qemu_yocto_linux/exe/cpu1/* rootfs/ \
+    && mv rootfs/core-cpu1 rootfs/init \
+    && ( cd rootfs && find . | cpio -o -H newc ) | gzip > initramfs-cfs-riscv64.cpio.gz
+
+# ------------------------------------------------------------------------------
+# Measure Metrics & Generate Summary Report
+# ------------------------------------------------------------------------------
+WORKDIR /workspace
+RUN riscv64-linux-strip -o /tmp/core-cfs-riscv64-stripped rootfs/init \
+    && /usr/local/bin/kernel-sloc --report /workspace/cfs-riscv64-compiled.json kernel /workspace/cFS/build-qemu_yocto_linux/riscv64-poky-linux/default_cpu1 > /workspace/cfs-riscv64-sloc-compiled.txt \
+    && CROSS_COMPILE=riscv64-linux- /usr/local/bin/kernel-sloc --report /workspace/cfs-riscv64-linked.json dwarf /workspace/rootfs/init > /workspace/cfs-riscv64-sloc-dwarf.txt \
+    && cd /workspace/linux \
+    && CROSS_COMPILE=riscv64-linux-gnu- /usr/local/bin/kernel-sloc --report linked.json dwarf vmlinux > sloc-dwarf.txt \
+    && ( python3 scripts/clang-tools/gen_compile_commands.py || true ) \
+    && ( /usr/local/bin/kernel-sloc --report compiled.json kernel . > sloc-compiled.txt || true ) \
+    && { \
+        echo "=== Step 0: Initial RV64 cFS Flight Workload Baseline Metrics ==="; \
+        printf "%-32s: %s\n" "Target Architecture" "riscv64 (LP64D / RV64GC)"; \
+        printf "%-32s: %s\n" "cFS Build Preset" "qemu_yocto_linux (existing cFS preset; no Yocto SDK)"; \
+        printf "%-32s: %s\n" "C Library" "musl (static)"; \
+        printf "%-32s: %s\n" "Kernel Toolchain GCC" "$(riscv64-linux-gnu-gcc -dumpfullversion)"; \
+        printf "%-32s: %s\n" "cFS Toolchain GCC" "$(riscv64-linux-gcc -dumpfullversion)"; \
+        printf "%-32s: %s\n" "cFS Toolchain Target" "$(riscv64-linux-gcc -dumpmachine)"; \
+        printf "%-32s: %s\n" "QEMU Version" "$(qemu-system-riscv64 --version | head -n 1)"; \
+        printf "%-32s: %s\n" "cFS DWARF Linked SLOC" "$(cat /workspace/cfs-riscv64-sloc-dwarf.txt) lines"; \
+        printf "%-32s: %s\n" "cFS Compiled Source SLOC" "$(cat /workspace/cfs-riscv64-sloc-compiled.txt) lines"; \
+        printf "%-32s: %s\n" "Raw static ELF size" "$(stat -c%s /workspace/rootfs/init) bytes"; \
+        printf "%-32s: %s\n" "Stripped static ELF size" "$(stat -c%s /tmp/core-cfs-riscv64-stripped) bytes"; \
+        printf "%-32s: %s\n" "Initramfs archive size" "$(stat -c%s /workspace/initramfs-cfs-riscv64.cpio.gz) bytes"; \
+        printf "%-32s: %s\n" "Kernel DWARF Linked SLOC" "$(cat /workspace/linux/sloc-dwarf.txt) lines"; \
+        printf "%-32s: %s\n" "Kernel Compiled Source SLOC" "$(cat /workspace/linux/sloc-compiled.txt 2>/dev/null || echo 'N/A') lines"; \
+        printf "%-32s: %s\n" "Raw kernel Image size" "$(stat -c%s /workspace/linux/arch/riscv/boot/Image) bytes"; \
+        printf "%-32s: %s\n" "Compressed Image.gz size" "$(stat -c%s /workspace/linux/arch/riscv/boot/Image.gz) bytes"; \
+    } | tee /workspace/metrics.txt
+
+# ------------------------------------------------------------------------------
+# Boot the RV64 kernel in QEMU (OpenSBI + QEMU virt)
+# ------------------------------------------------------------------------------
+CMD ["qemu-system-riscv64", "-machine", "virt", "-cpu", "rv64", "-smp", "1", "-m", "512M", "-bios", "/usr/share/qemu/opensbi-riscv64-generic-fw_dynamic.bin", "-nographic", \
+     "-kernel", "/workspace/linux/arch/riscv/boot/Image", "-initrd", "/workspace/initramfs-cfs-riscv64.cpio.gz", \
+     "-append", "console=ttyS0 earlycon=sbi init=/init"]
