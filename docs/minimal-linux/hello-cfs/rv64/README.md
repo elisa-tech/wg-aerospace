@@ -11,7 +11,7 @@ Step 0 builds a minimal RV64 Linux kernel and the pinned NASA cFS workload, runs
 | Component                | Configuration                                                            |
 | ------------------------ | ------------------------------------------------------------------------ |
 | Architecture / ABI       | RV64GC / LP64D                                                           |
-| QEMU machine             | `virt`, CPU `rv64`, one hardware thread, 512 MiB RAM                                |
+| QEMU machine             | `virt`, CPU `rv64`, one hardware thread, 512 MiB RAM                     |
 | Firmware                 | OpenSBI `fw_dynamic`                                                     |
 | Linux kernel             | `v7.3-rc5`                                                               |
 | NASA cFS source          | commit `1ca3a956d05348d2dce22447fa5eda74ddd89a55`                        |
