@@ -176,6 +176,23 @@ RUN test -x /opt/riscv64-toolchain/bin/riscv64-linux-gcc \
     && make qemu_yocto_linux.prep \
     && make -j"$(nproc)" qemu_yocto_linux.install
 
+# Fail the image build if the generated CPU1 configuration or executable no
+# longer matches the intended static RV64 baseline.
+RUN set -eu; \
+    OSAL_CONFIG=build-qemu_yocto_linux/riscv64-poky-linux/default_cpu1/osal/inc/osconfig.h; \
+    CFS_ELF=build-qemu_yocto_linux/exe/cpu1/core-cpu1; \
+    grep -Fqx '/* #undef OSAL_CONFIG_INCLUDE_DYNAMIC_LOADER */' "$OSAL_CONFIG"; \
+    grep -Fqx '#define OSAL_CONFIG_INCLUDE_STATIC_LOADER' "$OSAL_CONFIG"; \
+    riscv64-linux-readelf -h "$CFS_ELF" | grep -q 'Class:.*ELF64'; \
+    riscv64-linux-readelf -h "$CFS_ELF" | grep -q 'Machine:.*RISC-V'; \
+    if riscv64-linux-readelf -lW "$CFS_ELF" | grep -q INTERP; then \
+        echo "FAIL: cFS executable has a dynamic interpreter" >&2; exit 1; \
+    fi; \
+    if riscv64-linux-readelf -dW "$CFS_ELF" 2>/dev/null | grep -q NEEDED; then \
+        echo "FAIL: cFS executable has dynamic dependencies" >&2; exit 1; \
+    fi; \
+    echo "PASS: RV64 static cFS executable and OSAL loader configuration verified"
+
 # ------------------------------------------------------------------------------
 # Stage Static cFS Workload & Tables into Initramfs
 # ------------------------------------------------------------------------------

@@ -25,6 +25,10 @@ The existing cFS preset and its `riscv64-poky-linux` configuration filenames are
 
 The Bootlin archive contains x86_64-hosted compiler executables, so the Docker build host must be `x86_64`.
 
+### Build-time compatibility shim
+
+The Dockerfile adds a minimal `execinfo.h` compatibility header to the Bootlin musl sysroot. Its `backtrace()` function returns `0`; it does not collect stack frames or perform stack unwinding. Stack-backtrace functionality is therefore unavailable and is not validated by this baseline.
+
 ## Build
 
 Run from the `wg-aerospace` repository root. The command below prints the full build output and saves it to `/tmp/hello-cfs-rv64-build.log`:
@@ -143,6 +147,8 @@ Recorded validation results:
 | Dynamic dependencies (`DT_NEEDED`) | Absent |
 | Shared libraries in rootfs | None found |
 
+The Docker build also checks the generated CPU1 OSAL header for the intended loader settings and verifies that the cFS executable is ELF64/RISC-V with neither a dynamic interpreter nor dynamic dependencies. These checks fail the image build if those properties regress.
+
 The cFS build configuration disables the OSAL dynamic loader and enables the static loader. The startup log uses `.so` filenames for configured modules, but those names alone do not establish that the executable has dynamic ELF dependencies. The ELF inspection above is the evidence for static linkage.
 
 ## Metrics
@@ -163,7 +169,7 @@ The following values were collected from the successful RV64 Docker build:
 | 2 | cFS compiled source SLOC | 74,480 lines |
 | 3 | Raw static ELF size | 2,926,392 bytes |
 | 4 | Stripped static ELF size | 890,888 bytes |
-| 5 | Initramfs archive size | 1,085,425 bytes |
+| 5 | Initramfs archive size | 1,085,430 bytes |
 | 6 | Kernel DWARF linked SLOC | 162,872 lines |
 | 7 | Kernel compiled source SLOC | 518,833 lines |
 | 8 | Raw kernel `Image` size | 2,938,368 bytes |
