@@ -8,18 +8,18 @@ Step 0 builds a minimal RV64 Linux kernel and the pinned NASA cFS workload, runs
 
 ## Target
 
-| Component | Configuration |
-| --- | --- |
-| Architecture / ABI | RV64GC / LP64D |
-| QEMU machine | `virt`, CPU `rv64`, one hart, 512 MiB RAM |
-| Firmware | OpenSBI `fw_dynamic` |
-| Linux kernel | `v7.3-rc5` |
-| NASA cFS source | commit `1ca3a956d05348d2dce22447fa5eda74ddd89a55` |
-| Kernel compiler | Ubuntu `riscv64-linux-gnu` cross-toolchain, GCC 13.3.0 |
+| Component                | Configuration                                                            |
+| ------------------------ | ------------------------------------------------------------------------ |
+| Architecture / ABI       | RV64GC / LP64D                                                           |
+| QEMU machine             | `virt`, CPU `rv64`, one hardware thread, 512 MiB RAM                                |
+| Firmware                 | OpenSBI `fw_dynamic`                                                     |
+| Linux kernel             | `v7.3-rc5`                                                               |
+| NASA cFS source          | commit `1ca3a956d05348d2dce22447fa5eda74ddd89a55`                        |
+| Kernel compiler          | Ubuntu `riscv64-linux-gnu` cross-toolchain, GCC 13.3.0                   |
 | cFS compiler / C library | Bootlin `riscv64-lp64d--musl--stable-2026.08-1` (GCC 15.3.0, musl 1.2.6) |
-| cFS toolchain target | `riscv64-buildroot-linux-musl` |
-| cFS build preset | `qemu_yocto_linux` (existing cFS RISC-V preset) |
-| QEMU version | 8.2.2 |
+| cFS toolchain target     | `riscv64-buildroot-linux-musl`                                           |
+| cFS build preset         | `qemu_yocto_linux` (existing cFS RISC-V preset)                          |
+| QEMU version             | 8.2.2                                                                    |
 
 The existing cFS preset and its `riscv64-poky-linux` configuration filenames are retained for compatibility. The Dockerfile replaces the Poky SDK compiler settings with Bootlin's Buildroot-generated RV64 musl toolchain. It does not build Yocto or use a Poky SDK.
 
@@ -77,13 +77,13 @@ CFE_ES_Main: CFE_ES_Main entering OPERATIONAL state
 
 The QEMU runtime log reported:
 
-| Runtime field | Observed value |
-| --- | --- |
-| cFE release | `v7.0.2-rc1-oss (Draco) DEV BUILD` |
-| cFE version baseline | based on `v7.0.1` |
-| OSAL / PSP versions | `v7.0.2-rc1-oss` |
-| EDS | Disabled |
-| Mission configuration | `sample` |
+| Runtime field         | Observed value                          |
+| --------------------- | --------------------------------------- |
+| cFE release           | `v7.0.2-rc1-oss (Draco) DEV BUILD`      |
+| cFE version baseline  | based on `v7.0.1`                       |
+| OSAL / PSP versions   | `v7.0.2-rc1-oss`                        |
+| EDS                   | Disabled                                |
+| Mission configuration | `sample`                                |
 | TO Lab startup status | Initialized; `Awaiting enable command.` |
 
 `Awaiting enable command` is the status printed by TO Lab after initialization. It is an application-level message, separate from the cFE operational-state check. The successful cFE operational transition is confirmed independently by the acceptance line above.
@@ -137,15 +137,15 @@ fi
 
 Recorded validation results:
 
-| Check | Result |
-| --- | --- |
-| ELF class | ELF64 |
-| Machine | RISC-V |
-| ABI | Double-float |
-| Static executable | Confirmed |
-| Dynamic interpreter (`PT_INTERP`) | Absent |
-| Dynamic dependencies (`DT_NEEDED`) | Absent |
-| Shared libraries in rootfs | None found |
+| Check                              | Result       |
+| ---------------------------------- | ------------ |
+| ELF class                          | ELF64        |
+| Machine                            | RISC-V       |
+| ABI                                | Double-float |
+| Static executable                  | Confirmed    |
+| Dynamic interpreter (`PT_INTERP`)  | Absent       |
+| Dynamic dependencies (`DT_NEEDED`) | Absent       |
+| Shared libraries in rootfs         | None found   |
 
 The Docker build also checks the generated CPU1 OSAL header for the intended loader settings and verifies that the cFS executable is ELF64/RISC-V with neither a dynamic interpreter nor dynamic dependencies. These checks fail the image build if those properties regress.
 
@@ -163,17 +163,17 @@ docker run --rm hellocfs-step0-riscv64 cat /workspace/metrics.txt
 
 The following values were collected from the successful RV64 Docker build:
 
-| # | Measurement | RV64 result |
-| --- | --- | ---: |
-| 1 | cFS DWARF linked SLOC | 30,575 lines |
-| 2 | cFS compiled source SLOC | 74,480 lines |
-| 3 | Raw static ELF size | 2,926,392 bytes |
-| 4 | Stripped static ELF size | 890,888 bytes |
-| 5 | Initramfs archive size | 1,085,430 bytes |
-| 6 | Kernel DWARF linked SLOC | 162,872 lines |
-| 7 | Kernel compiled source SLOC | 518,833 lines |
-| 8 | Raw kernel `Image` size | 2,938,368 bytes |
-| 9 | Compressed kernel `Image.gz` size | 1,456,090 bytes |
+| #   | Measurement                       |     RV64 result |
+| --- | --------------------------------- | --------------: |
+| 1   | cFS DWARF linked SLOC             |    30,575 lines |
+| 2   | cFS compiled source SLOC          |    74,480 lines |
+| 3   | Raw static ELF size               | 2,926,392 bytes |
+| 4   | Stripped static ELF size          |   890,888 bytes |
+| 5   | Initramfs archive size            | 1,085,430 bytes |
+| 6   | Kernel DWARF linked SLOC          |   162,872 lines |
+| 7   | Kernel compiled source SLOC       |   518,833 lines |
+| 8   | Raw kernel `Image` size           | 2,938,368 bytes |
+| 9   | Compressed kernel `Image.gz` size | 1,456,090 bytes |
 
 The generated `metrics.txt` report records target and toolchain metadata followed by these nine footprint measurements. The cFS runtime version, EDS setting, and TO Lab startup message above are observations from the QEMU console log; they are runtime metadata, not additional footprint measurements emitted by the current `metrics.txt` generator.
 
