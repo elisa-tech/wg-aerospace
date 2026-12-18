@@ -109,6 +109,18 @@ PRE-CALL:
        (## YYYYMMDD with attendance copied from prior week + empty Discussion topics),
        then the previous meeting section for reference
      - See meeting-minutes/hackmd-tool/README.md for tool usage
+  1b. Add the open GitHub PR lists to the new dated section (under a **FYI** heading,
+     placed after Discussion topics)
+     - Fetch open PRs for both repos:
+       https://api.github.com/repos/elisa-tech/wg-aerospace/pulls?state=open&per_page=100
+       https://api.github.com/repos/elisa-tech/meta-aerospace/pulls?state=open&per_page=100
+     - Use the format from the previous call's minutes: a linked parent bullet
+       "[GitHub PRs](.../pulls) still open" (and "[meta-aerospace GitHub PRs](.../pulls)
+       still open"), with one nested "[#N title](url)" bullet per PR, "(draft)" suffix
+       for drafts, no author names
+     - Compare against last call's list and note PRs that merged/closed since
+       (e.g. "(#269 merged 11/13)")
+     - Pull the pad first and edit that copy before pushing, so live edits are not lost
 
 POST-CALL:
   2. Pull updated notes from HackMD
