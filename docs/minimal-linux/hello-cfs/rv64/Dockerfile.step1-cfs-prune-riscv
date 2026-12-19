@@ -1,0 +1,578 @@
+# SPDX-License-Identifier: CC-BY-SA-4.0
+# Hello cFS - Step 1: RV64 Runtime Syscall Discovery via ftrace
+#
+# This Dockerfile builds the same pinned Linux and NASA cFS source baseline as
+# Step 0, then links cFS against one selected Bootlin RV64 LP64D C library:
+#   --build-arg LIBC=musl|uclibc|glibc
+#
+# Runtime syscall discovery uses the kernel raw_syscalls:sys_enter tracepoint.
+# ftrace records syscall numbers and arguments into the kernel ring buffer;
+# the initramfs launcher exports the trace after TRACE_GUEST_SECONDS. The
+# launcher execs the original /init ELF, so cFS remains PID 1. Its collector
+# process is created before event-fork filtering is enabled and is excluded
+# from the cFS task trace; subsequently created cFS tasks are followed.
+#
+# Tracing is explicitly stopped and the buffer cleared before setup. The
+# first recorded syscall event is validated as the launcher's execve handoff,
+# saved separately, and excluded from the cFS-only syscall inventory.
+#
+# The kernel and QEMU CPU both explicitly support the RISC-V F and D
+# extensions. The userspace toolchain uses RV64GC / LP64D.
+#
+# GDB remains attached only for abort diagnostics. Per-syscall GDB
+# breakpoints are intentionally not used: stop/inspect/continue on every
+# ecall perturbed cFS startup and coincided with a CFE core-startup timeout.
+#
+# The trace covers boot, initialization and the selected early OPERATIONAL
+# window. Unexercised paths (ground commands, error handling, resets, table
+# loads, etc.) remain outside the observation. Treat the inventory as a lower
+# bound until the corresponding mission operations are exercised.
+#
+# Usage, from the wg-aerospace repository root:
+#   docker build --progress=plain \
+#     -f docs/minimal-linux/hello-cfs/rv64/Dockerfile.step1-cfs-prune-riscv \
+#     --build-arg LIBC=musl -t hellocfs-step1-riscv64-musl .
+#   docker build ... --build-arg LIBC=uclibc -t hellocfs-step1-riscv64-uclibc .
+#   docker build ... --build-arg LIBC=glibc  -t hellocfs-step1-riscv64-glibc .
+#
+# TRACE_GUEST_SECONDS controls the guest collection window; TRACE_HOST_SECONDS
+# is the host-side watchdog while QEMU runs under instruction counting.
+
+ARG BASE_IMAGE=ubuntu:24.04
+FROM ${BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Keep the host build dependencies in one shared layer. GDB is installed
+# before LIBC is declared so all three libc variants reuse this dependency
+# layer and do not reinstall the debugger independently.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    file \
+    gcc-riscv64-linux-gnu \
+    g++-riscv64-linux-gnu \
+    binutils-riscv64-linux-gnu \
+    libc6-dev-riscv64-cross \
+    cmake \
+    bison \
+    flex \
+    libssl-dev \
+    libelf-dev \
+    bc \
+    make \
+    git \
+    cpio \
+    qemu-system-misc \
+    opensbi \
+    cloc \
+    python3 \
+    wget \
+    vim \
+    ca-certificates \
+    gdb-multiarch \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace
+
+# Record the exact Ubuntu package versions installed in the build image.
+RUN dpkg-query -W -f='${binary:Package}=${Version}\n' | sort \
+    > /workspace/build-packages.txt
+
+# Pinned source and helper provenance. All libc toolchains use Bootlin's
+# stable-2026.08-1 release (GCC 15.3.0, binutils 2.45.1).
+ARG KERNEL_REPO=https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux-stable.git
+ARG KERNEL_TAG=v7.3-rc5
+ARG CFS_REPO=https://github.com/nasa/cFS.git
+ARG CFS_COMMIT=1ca3a956d05348d2dce22447fa5eda74ddd89a55
+
+ARG BOOTLIN_MUSL_URL=https://toolchains.bootlin.com/downloads/releases/toolchains/riscv64-lp64d/tarballs/riscv64-lp64d--musl--stable-2026.08-1.tar.xz
+ARG BOOTLIN_MUSL_SHA256=747286a6aec5def762a68491a884195a3a415352c76f70140e36eac48c77b73c
+
+ARG BOOTLIN_UCLIBC_URL=https://toolchains.bootlin.com/downloads/releases/toolchains/riscv64-lp64d/tarballs/riscv64-lp64d--uclibc--stable-2026.08-1.tar.xz
+ARG BOOTLIN_UCLIBC_SHA256=b666baeb1c8023df1ef58df1e444beccfa64949e3d81d886a36d1b89347d0288
+
+ARG BOOTLIN_GLIBC_URL=https://toolchains.bootlin.com/downloads/releases/toolchains/riscv64-lp64d/tarballs/riscv64-lp64d--glibc--stable-2026.08-1.tar.xz
+ARG BOOTLIN_GLIBC_SHA256=5807565bd7af28d6be94d3e1a7da9f40d9a1875c741191a62c4c8024fd9467df
+
+ARG SLOC_HELPER_URL=https://raw.githubusercontent.com/matthew-l-weber/linux/398a7781b2ddd81b8fcf809a019209a32c883c8d/scripts/kernel-sloc
+ARG SLOC_HELPER_SHA256=4f83ebd27759f6bff2d696260e665849575d1b31a5940676a57140f8c94e4f40
+
+# Bootlin toolchains are x86_64-hosted. Install the kernel-sloc helper.
+RUN test "$(uname -m)" = "x86_64" \
+    || { echo "Bootlin RV64 toolchains require an x86_64 build host" >&2; exit 1; } \
+    && wget -q -O /usr/local/bin/kernel-sloc "${SLOC_HELPER_URL}" \
+    && printf "%s  %s\n" "${SLOC_HELPER_SHA256}" /usr/local/bin/kernel-sloc | sha256sum -c - \
+    && chmod 0755 /usr/local/bin/kernel-sloc \
+    && git config --global --add safe.directory '*'
+
+# ------------------------------------------------------------------------------
+# Source checkouts
+# ------------------------------------------------------------------------------
+RUN git clone --depth 1 --branch "${KERNEL_TAG}" "${KERNEL_REPO}" linux
+
+WORKDIR /workspace/linux
+RUN mkdir -p scripts && ln -sf /usr/local/bin/kernel-sloc scripts/kernel-sloc
+
+WORKDIR /workspace
+RUN git clone "${CFS_REPO}" /workspace/cFS \
+    && cd /workspace/cFS \
+    && git checkout "${CFS_COMMIT}" \
+    && git submodule update --init --depth 1 -j 8
+
+ENV ARCH=riscv
+ENV CROSS_COMPILE=riscv64-linux-gnu-
+
+# ------------------------------------------------------------------------------
+# Configure and build the RV64 Linux kernel with syscall event tracing
+# ------------------------------------------------------------------------------
+# Preserve the Step 0 runtime requirements and add only the syscall-tracing
+# infrastructure. FUNCTION_TRACER stays disabled; FTRACE_SYSCALLS selects the
+# generic event tracer, ring buffer, tracing core and tracepoints.
+#
+# IMPORTANT:
+# CONFIG_FPU must be enabled for the RV64GC / LP64D userspace ABI.
+# With CONFIG_FPU disabled, Linux disables floating-point use by userspace.
+WORKDIR /workspace/linux
+RUN make tinyconfig \
+    && ./scripts/config \
+       -e ARCH_VIRT \
+       -e PRINTK -e TTY \
+       -e SERIAL_8250 -e SERIAL_8250_CONSOLE -e SERIAL_OF_PLATFORM \
+       -e SERIAL_EARLYCON_RISCV_SBI -e RISCV_SBI_V01 \
+       -e BINFMT_ELF -e BLK_DEV_INITRD -d MODULES \
+       -e FUTEX -e RT_MUTEXES \
+       -e POSIX_TIMERS -e POSIX_MQUEUE \
+       -e SHMEM -e TMPFS -e SYSVIPC \
+       -e NET -e INET \
+       -e FPU -e RISCV_ISA_FALLBACK \
+       -e FTRACE -e FTRACE_SYSCALLS \
+       -d FUNCTION_TRACER -d TRACEFS_AUTOMOUNT_DEPRECATED \
+       -d DEBUG_INFO_NONE \
+       -e DEBUG_KERNEL -e DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT \
+       -d DEBUG_INFO_BTF -d DEBUG_INFO_SPLIT \
+    && make olddefconfig \
+    && grep -Fqx 'CONFIG_FPU=y' .config \
+    && grep -Fqx 'CONFIG_RISCV_ISA_FALLBACK=y' .config \
+    && grep -Fqx 'CONFIG_FTRACE=y' .config \
+    && grep -Fqx 'CONFIG_FTRACE_SYSCALLS=y' .config \
+    && grep -Fqx 'CONFIG_TRACING=y' .config \
+    && if grep -Fqx 'CONFIG_FUNCTION_TRACER=y' .config; then \
+         echo 'FAIL: FUNCTION_TRACER must remain disabled' >&2; exit 1; \
+       fi \
+    && echo 'PASS: CONFIG_FPU=y' \
+    && echo 'PASS: CONFIG_FTRACE_SYSCALLS=y; FUNCTION_TRACER=n' \
+    && make -j"$(nproc)" Image Image.gz
+
+# ------------------------------------------------------------------------------
+# Select libc and install the matching Bootlin user-space toolchain
+# ------------------------------------------------------------------------------
+# LIBC is intentionally declared only after the common host dependencies,
+# source checkouts, and kernel build. Docker can therefore reuse those layers
+# for musl, uClibc, and glibc builds.
+ARG LIBC=musl
+
+RUN case "${LIBC}" in \
+        musl)   TC_URL="${BOOTLIN_MUSL_URL}";   TC_SHA="${BOOTLIN_MUSL_SHA256}" ;; \
+        uclibc) TC_URL="${BOOTLIN_UCLIBC_URL}"; TC_SHA="${BOOTLIN_UCLIBC_SHA256}" ;; \
+        glibc)  TC_URL="${BOOTLIN_GLIBC_URL}";  TC_SHA="${BOOTLIN_GLIBC_SHA256}" ;; \
+        *) echo "Unsupported LIBC='${LIBC}' (use musl, uclibc, or glibc)" >&2; exit 1 ;; \
+    esac \
+    && mkdir -p /opt/riscv64-toolchain \
+    && wget --progress=dot:giga \
+        --tries=3 \
+        --timeout=30 \
+        --waitretry=2 \
+        --retry-connrefused \
+        -O /tmp/riscv64-toolchain.tar.xz "${TC_URL}" \
+    && printf "%s  %s\n" "${TC_SHA}" /tmp/riscv64-toolchain.tar.xz | sha256sum -c - \
+    && printf '%s\n' "${TC_SHA}" > /workspace/toolchain-sha256.txt \
+    && tar -xf /tmp/riscv64-toolchain.tar.xz -C /opt/riscv64-toolchain --strip-components=1 \
+    && rm -f /tmp/riscv64-toolchain.tar.xz \
+    && test -x /opt/riscv64-toolchain/bin/riscv64-linux-gcc \
+    && test -x /opt/riscv64-toolchain/bin/riscv64-linux-g++ \
+    && SYSROOT="$(find /opt/riscv64-toolchain -maxdepth 3 -type d -path '*/sysroot' -print -quit)" \
+    && test -n "${SYSROOT}" \
+    && test -d "${SYSROOT}/usr/include" \
+    && printf '%s\n' "${SYSROOT}" > /workspace/sysroot-path.txt \
+    && printf 'Bootlin %s (%s; %s)\n' \
+        "${LIBC}" \
+        "$(/opt/riscv64-toolchain/bin/riscv64-linux-gcc -dumpfullversion)" \
+        "$(/opt/riscv64-toolchain/bin/riscv64-linux-gcc -dumpmachine)" \
+        > /workspace/toolchain-source.txt \
+    && if [ ! -f "${SYSROOT}/usr/include/execinfo.h" ]; then \
+         printf '#ifndef _EXECINFO_H\n#define _EXECINFO_H\nstatic inline int backtrace(void **buffer, int size) { (void)buffer; (void)size; return 0; }\n#endif\n' \
+             > "${SYSROOT}/usr/include/execinfo.h"; \
+         printf '%s\n' 'compatibility stub; backtrace() returns 0' \
+             > /workspace/execinfo-mode.txt; \
+       else \
+         printf '%s\n' 'provided by toolchain' \
+             > /workspace/execinfo-mode.txt; \
+       fi
+
+ENV PATH="/opt/riscv64-toolchain/bin:${PATH}"
+
+# ------------------------------------------------------------------------------
+# Configure and statically build the cFS RV64 workload
+# ------------------------------------------------------------------------------
+# Keep the three RV64 builds on the same feature-test settings.
+# Retain cFS's existing qemu_yocto_linux preset and riscv64-poky-linux config
+# filenames for compatibility. The compiler/sysroot are replaced with the
+# selected Bootlin Buildroot toolchain. No Yocto or Poky SDK is used.
+WORKDIR /workspace/cFS
+
+RUN set -eu; \
+    SYSROOT="$(cat /workspace/sysroot-path.txt)"; \
+    C_FLAGS_INIT="-march=rv64gc -mabi=lp64d"; \
+    if [ "${LIBC}" = "uclibc" ]; then \
+        C_FLAGS_INIT="${C_FLAGS_INIT} -D_DEFAULT_SOURCE"; \
+    fi; \
+    printf '%s\n' "${C_FLAGS_INIT}" > /workspace/cfs-cflags.txt; \
+    printf '%s\n' \
+      'SET(CMAKE_SYSTEM_NAME Linux)' \
+      'SET(CMAKE_SYSTEM_VERSION 5.0)' \
+      'SET(CMAKE_SYSTEM_PROCESSOR riscv64)' \
+      'SET(CMAKE_C_COMPILER "/opt/riscv64-toolchain/bin/riscv64-linux-gcc")' \
+      'SET(CMAKE_CXX_COMPILER "/opt/riscv64-toolchain/bin/riscv64-linux-g++")' \
+      'SET(CMAKE_ASM_COMPILER "/opt/riscv64-toolchain/bin/riscv64-linux-gcc")' \
+      'SET(CMAKE_LINKER "/opt/riscv64-toolchain/bin/riscv64-linux-ld")' \
+      'SET(CMAKE_STRIP "/opt/riscv64-toolchain/bin/riscv64-linux-strip")' \
+      'SET(CMAKE_NM "/opt/riscv64-toolchain/bin/riscv64-linux-nm")' \
+      'SET(CMAKE_AR "/opt/riscv64-toolchain/bin/riscv64-linux-ar")' \
+      'SET(CMAKE_RANLIB "/opt/riscv64-toolchain/bin/riscv64-linux-ranlib")' \
+      'SET(CMAKE_OBJDUMP "/opt/riscv64-toolchain/bin/riscv64-linux-objdump")' \
+      'SET(CMAKE_OBJCOPY "/opt/riscv64-toolchain/bin/riscv64-linux-objcopy")' \
+      "SET(CMAKE_SYSROOT \"${SYSROOT}\")" \
+      'SET(CMAKE_FIND_ROOT_PATH "${CMAKE_SYSROOT}")' \
+      'SET(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)' \
+      'SET(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)' \
+      'SET(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)' \
+      'SET(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)' \
+      'SET(CFE_SYSTEM_PSPNAME pc-linux)' \
+      "SET(CMAKE_C_FLAGS_INIT \"${C_FLAGS_INIT}\")" \
+      'SET(CMAKE_CXX_FLAGS_INIT "-march=rv64gc -mabi=lp64d")' \
+      'SET(CMAKE_ASM_FLAGS_INIT "-march=rv64gc -mabi=lp64d")' \
+      'SET(CMAKE_EXE_LINKER_FLAGS "-static -march=rv64gc -mabi=lp64d")' \
+      'SET(START_WHOLE_ARCHIVE "-Wl,--whole-archive")' \
+      'SET(STOP_WHOLE_ARCHIVE "-Wl,--no-whole-archive")' \
+      > sample_defs/toolchain-riscv64-poky-linux.cmake; \
+    sed -i '/list(APPEND MISSION_CPUNAMES cpu2)/s/^/#/' sample_defs/targets.cmake; \
+    sed -i 's|MISSION_GLOBAL_APPLIST|MISSION_GLOBAL_STATIC_APPLIST|g' sample_defs/targets.cmake; \
+    sed -i '1i set(MISSION_GLOBAL_APPLIST)' sample_defs/targets.cmake; \
+    sed -i 's|SET(cpu1_APPLIST ci_lab to_lab sch_lab)|SET(cpu1_STATIC_APPLIST cfe_assert ci_lab to_lab sch_lab)\nSET(cpu1_STATIC_SYMLIST CFE_Assert_LibInit,ASSERT_LIB SAMPLE_LIB_Init,SAMPLE_LIB SCH_LAB_AppMain,SCH_LAB CI_LAB_AppMain,CI_LAB TO_LAB_AppMain,TO_LAB SAMPLE_APP_Main,SAMPLE_APP LC_AppMain,LC CF_AppMain,CF DS_AppMain,DS FM_AppMain,FM HK_AppMain,HK HS_AppMain,HS SC_AppMain,SC MD_AppMain,MD CS_AppMain,CS)|' sample_defs/targets.cmake; \
+    printf '\nset(OSAL_CONFIG_INCLUDE_DYNAMIC_LOADER FALSE)\nset(OSAL_CONFIG_INCLUDE_STATIC_LOADER TRUE)\n' \
+        >> sample_defs/riscv64-poky-linux_osconfig.cmake; \
+    make qemu_yocto_linux.prep; \
+    make -j"$(nproc)" qemu_yocto_linux.install
+
+# ------------------------------------------------------------------------------
+# Validate the generated OSAL loader settings and static RV64 ELF
+# ------------------------------------------------------------------------------
+RUN set -eu; \
+    OSAL_CONFIG=build-qemu_yocto_linux/riscv64-poky-linux/default_cpu1/osal/inc/osconfig.h; \
+    CFS_ELF=build-qemu_yocto_linux/exe/cpu1/core-cpu1; \
+    grep -Fqx '/* #undef OSAL_CONFIG_INCLUDE_DYNAMIC_LOADER */' "${OSAL_CONFIG}"; \
+    grep -Fqx '#define OSAL_CONFIG_INCLUDE_STATIC_LOADER' "${OSAL_CONFIG}"; \
+    riscv64-linux-readelf -h "${CFS_ELF}" | grep -q 'Class:.*ELF64'; \
+    riscv64-linux-readelf -h "${CFS_ELF}" | grep -q 'Machine:.*RISC-V'; \
+    if riscv64-linux-readelf -lW "${CFS_ELF}" | grep -q INTERP; then \
+        echo 'FAIL: dynamic interpreter found' >&2; exit 1; \
+    fi; \
+    if riscv64-linux-readelf -dW "${CFS_ELF}" 2>/dev/null | grep -q NEEDED; then \
+        echo 'FAIL: dynamic dependency found' >&2; exit 1; \
+    fi; \
+    echo 'PASS: static RV64 cFS ELF and OSAL loader configuration verified'
+
+# ------------------------------------------------------------------------------
+# Stage the trace launcher and cFS workload into the initramfs
+# ------------------------------------------------------------------------------
+# Copy only the RV64 helper sources. The previous broad COPY of the complete
+# hello-cfs directory was unused and caused unrelated documentation/source
+# edits to invalidate this image layer.
+COPY docs/minimal-linux/hello-cfs/rv64/rv64-trace-init.c /workspace/rv64-trace-init.c
+COPY docs/minimal-linux/hello-cfs/rv64/rv64-syscall-map.py /workspace/rv64-syscall-map.py
+
+WORKDIR /workspace
+
+ARG TRACE_GUEST_SECONDS=30
+ARG TRACE_BUFFER_SIZE=4M
+
+RUN set -eu; \
+    case "${TRACE_GUEST_SECONDS}" in ''|*[!0-9]*) \
+        echo 'TRACE_GUEST_SECONDS must be a positive integer' >&2; exit 1 ;; \
+    esac; \
+    test "${TRACE_GUEST_SECONDS}" -gt 0; \
+    mkdir -p rootfs/tmp rootfs/dev/shm rootfs/sbin rootfs/sys/kernel/tracing; \
+    cp -r /workspace/cFS/build-qemu_yocto_linux/exe/cpu1/* rootfs/; \
+    mv rootfs/core-cpu1 rootfs/init; \
+    /opt/riscv64-toolchain/bin/riscv64-linux-gcc \
+        -std=gnu11 -O2 -static \
+        -march=rv64gc -mabi=lp64d \
+        -DTRACE_GUEST_SECONDS="${TRACE_GUEST_SECONDS}" \
+        -o rootfs/sbin/trace-init /workspace/rv64-trace-init.c; \
+    if riscv64-linux-readelf -lW rootfs/sbin/trace-init | grep -q INTERP; then \
+        echo 'FAIL: trace launcher is not statically linked' >&2; exit 1; \
+    fi; \
+    riscv64-linux-readelf -A rootfs/sbin/trace-init \
+        > /workspace/trace-init-attributes.txt; \
+    echo '========== TRACE LAUNCHER ELF ATTRIBUTES =========='; \
+    cat /workspace/trace-init-attributes.txt; \
+    (cd rootfs && find . -print | cpio -o -H newc) \
+        | gzip > /workspace/initramfs-cfs-riscv64.cpio.gz
+
+ARG TRACE_HOST_SECONDS=600
+ARG TRACE_RUN_ID=0
+
+# ------------------------------------------------------------------------------
+# Prepare GDB abort diagnostics only
+# ------------------------------------------------------------------------------
+WORKDIR /workspace
+
+RUN set -eu; \
+    CFS_TEXT_ADDR="$(readelf -SW /workspace/rootfs/init | \
+        awk '$3 == ".text" { print "0x" $5; exit }')"; \
+    test -n "${CFS_TEXT_ADDR}"; \
+    printf '%s\n' \
+        'set confirm off' \
+        'set pagination off' \
+        'maint set target-async off' \
+        'set breakpoint always-inserted on' \
+        'target remote localhost:1234' \
+        'tbreak kernel_init' \
+        'continue' \
+        "add-symbol-file /workspace/rootfs/init ${CFS_TEXT_ADDR}" \
+        'hbreak abort' \
+        'commands' \
+        'silent' \
+        'printf "\n========== ABORT CALLED ==========\n"' \
+        'printf "PC=%p RA=%p SP=%p\n", $pc, $ra, $sp' \
+        'printf "\n========== CALLER SYMBOL ==========\n"' \
+        'info symbol $ra' \
+        'printf "\n========== CALLER SOURCE LINE ==========\n"' \
+        'info line *($ra-2)' \
+        'info line *($ra-4)' \
+        'printf "\n========== CALLER INSTRUCTIONS ==========\n"' \
+        'x/12i $ra-20' \
+        'printf "\n========== BACKTRACE ==========\n"' \
+        'bt full' \
+        'printf "\n========== STACK ==========\n"' \
+        'x/32gx $sp' \
+        'printf "\n========== END ABORT REPORT ==========\n"' \
+        'continue' \
+        'end' \
+        'continue' \
+        > /workspace/gdb-abort.cmd
+
+# ------------------------------------------------------------------------------
+# Run QEMU, collect ftrace events, and retain GDB only for abort diagnostics
+# ------------------------------------------------------------------------------
+# Explicitly enable both F and D CPU extensions. The userspace binaries are
+# built for RV64GC / LP64D and may execute double-precision instructions.
+RUN set -eu; \
+    case "${TRACE_HOST_SECONDS}" in ''|*[!0-9]*) \
+        echo 'TRACE_HOST_SECONDS must be a positive integer' >&2; exit 1 ;; \
+    esac; \
+    test "${TRACE_HOST_SECONDS}" -gt 0; \
+    printf 'Trace run ID: %s\n' "${TRACE_RUN_ID}" > /workspace/trace-run-id.txt; \
+    : > /workspace/qemu-gdb.log; \
+    : > /workspace/gdb-stdout.log; \
+    qemu-system-riscv64 \
+        -machine virt \
+        -cpu rv64,f=true,d=true \
+        -smp 1 \
+        -m 512M \
+        -bios /usr/share/qemu/opensbi-riscv64-generic-fw_dynamic.bin \
+        -nographic \
+        -icount shift=0,sleep=off \
+        -kernel /workspace/linux/arch/riscv/boot/Image \
+        -initrd /workspace/initramfs-cfs-riscv64.cpio.gz \
+        -append "console=ttyS0 earlycon=sbi rdinit=/sbin/trace-init nokaslr trace_buf_size=${TRACE_BUFFER_SIZE}" \
+        -S -gdb tcp:127.0.0.1:1234 \
+        > /workspace/qemu-gdb.log 2>&1 & \
+    QEMU_PID=$!; \
+    GDB_PID=; \
+    cleanup() { \
+        if [ -n "${GDB_PID:-}" ]; then \
+            kill -TERM "${GDB_PID}" 2>/dev/null || true; \
+            wait "${GDB_PID}" 2>/dev/null || true; \
+            GDB_PID=; \
+        fi; \
+        if [ -n "${QEMU_PID:-}" ]; then \
+            kill -TERM "${QEMU_PID}" 2>/dev/null || true; \
+            wait "${QEMU_PID}" 2>/dev/null || true; \
+            QEMU_PID=; \
+        fi; \
+    }; \
+    trap cleanup EXIT INT TERM; \
+    sleep 2; \
+    gdb-multiarch /workspace/linux/vmlinux -x /workspace/gdb-abort.cmd --batch \
+        > /workspace/gdb-stdout.log 2>&1 & \
+    GDB_PID=$!; \
+    ELAPSED=0; \
+    TRACE_COMPLETE=0; \
+    while [ "${ELAPSED}" -lt "${TRACE_HOST_SECONDS}" ]; do \
+        if grep -aFq 'TRACEPOINT_DUMP_COMPLETE' /workspace/qemu-gdb.log; then \
+            TRACE_COMPLETE=1; break; \
+        fi; \
+        if ! kill -0 "${QEMU_PID}" 2>/dev/null; then \
+            echo 'QEMU exited before trace collection completed' >&2; break; \
+        fi; \
+        if ! kill -0 "${GDB_PID}" 2>/dev/null; then \
+            echo 'GDB exited before trace collection completed' >&2; break; \
+        fi; \
+        sleep 1; \
+        ELAPSED=$((ELAPSED + 1)); \
+    done; \
+    if [ "${TRACE_COMPLETE}" -ne 1 ]; then \
+        echo "FAIL: trace collector did not finish within ${TRACE_HOST_SECONDS}s" >&2; \
+        echo '========== KERNEL FPU CONFIG ==========' >&2; \
+        grep -E '^CONFIG_FPU=|^# CONFIG_FPU is not set' /workspace/linux/.config >&2 || true; \
+        echo '========== TRACE LAUNCHER ELF ATTRIBUTES ==========' >&2; \
+        cat /workspace/trace-init-attributes.txt >&2 || true; \
+        echo '========== QEMU LOG TAIL ==========' >&2; \
+        tail -n 100 /workspace/qemu-gdb.log >&2 || true; \
+        echo '========== GDB LOG ==========' >&2; \
+        cat /workspace/gdb-stdout.log >&2 || true; \
+        exit 1; \
+    fi; \
+    if ! grep -aFq 'entering OPERATIONAL state' /workspace/qemu-gdb.log; then \
+        echo 'FAIL: cFS did not reach OPERATIONAL during the trace window' >&2; \
+        tail -n 100 /workspace/qemu-gdb.log >&2 || true; \
+        exit 1; \
+    fi; \
+    cleanup; \
+    trap - EXIT INT TERM; \
+    echo 'PASS: cFS reached OPERATIONAL and the ftrace collector completed'
+
+# ------------------------------------------------------------------------------
+# Extract the trace, resolve syscall names, and calculate invocation counts
+# ------------------------------------------------------------------------------
+RUN set -eu; \
+    tr -d '\000' < /workspace/qemu-gdb.log \
+        | sed -n '/FTRACE SYSCALL TRACE BEGIN/,/TRACEPOINT_DUMP_COMPLETE/p' \
+        > /workspace/cfs-syscalls.log; \
+    RAW_EVENT_COUNT="$(grep -c 'sys_enter: NR' /workspace/cfs-syscalls.log || true)"; \
+    FIRST_EVENT="$(grep -m1 'sys_enter: NR' /workspace/cfs-syscalls.log || true)"; \
+    case "${FIRST_EVENT}" in \
+        *"sys_enter: NR 221 ("*) ;; \
+        *) echo "FAIL: first trace event is not launcher execve (221)" >&2; exit 1 ;; \
+    esac; \
+    awk '/sys_enter: NR/ && !excluded { \
+             print > "/workspace/launcher-execve.txt"; \
+             excluded=1; \
+             next \
+         } \
+         { print } \
+         END { \
+             if (excluded != 1) { \
+                 print "FAIL: launcher handoff missing" > "/dev/stderr"; \
+                 exit 1 \
+             } \
+         }' \
+        /workspace/cfs-syscalls.log \
+        > /workspace/cfs-syscalls-cfs.log; \
+    EVENT_COUNT="$(grep -c 'sys_enter: NR' /workspace/cfs-syscalls-cfs.log || true)"; \
+    test "${EVENT_COUNT}" -gt 0; \
+    BUFFER_STATS="$(sed -nE 's/^# entries-in-buffer\/entries-written: ([0-9]+)\/([0-9]+).*/\1 \2/p' /workspace/cfs-syscalls.log | tail -n 1)"; \
+    if [ -z "${BUFFER_STATS}" ]; then \
+        echo 'FAIL: ftrace buffer statistics missing' >&2; exit 1; \
+    fi; \
+    BUFFERED_ENTRIES="${BUFFER_STATS%% *}"; \
+    WRITTEN_ENTRIES="${BUFFER_STATS##* }"; \
+    if [ "${BUFFERED_ENTRIES}" -ne "${WRITTEN_ENTRIES}" ]; then \
+        echo "FAIL: ftrace buffer loss detected (${BUFFERED_ENTRIES}/${WRITTEN_ENTRIES})" >&2; exit 1; \
+    fi; \
+    python3 /workspace/rv64-syscall-map.py \
+        --kernel-root /workspace/linux \
+        --trace /workspace/cfs-syscalls-cfs.log \
+        --output-dir /workspace \
+        --libc "${LIBC}"; \
+    awk '/sys_enter: NR/ { count[$1]++ } \
+         END { for (task in count) printf "%-24s %d\n", task, count[task] }' \
+        /workspace/cfs-syscalls-cfs.log \
+        | sort -k2,2nr > /workspace/cfs-tasks-used.txt; \
+    PARSED_COUNT="$(awk '{ sum += $2 } END { print sum + 0 }' /workspace/syscall-counts.txt)"; \
+    if [ "${EVENT_COUNT}" -ne "${PARSED_COUNT}" ]; then \
+        echo "FAIL: raw event count ${EVENT_COUNT} != parsed count ${PARSED_COUNT}" >&2; \
+        exit 1; \
+    fi; \
+    if ! grep -q '^180[[:space:]]' /workspace/cfs-syscalls-used.txt; then \
+        echo 'FAIL: mq_open (180) was not observed' >&2; \
+        exit 1; \
+    fi
+
+# ------------------------------------------------------------------------------
+# Format the Step 1 syscall discovery report
+# ------------------------------------------------------------------------------
+RUN set -eu; \
+    RAW_EVENT_COUNT="$(grep -c 'sys_enter: NR' /workspace/cfs-syscalls.log || true)"; \
+    EVENT_COUNT="$(grep -c 'sys_enter: NR' /workspace/cfs-syscalls-cfs.log || true)"; \
+    BUFFER_STATS="$(sed -nE 's/^# entries-in-buffer\/entries-written: ([0-9]+)\/([0-9]+).*/\1 \2/p' /workspace/cfs-syscalls.log | tail -n 1)"; \
+    if [ -z "${BUFFER_STATS}" ]; then \
+        echo 'FAIL: missing trace buffer statistics' >&2; exit 1; \
+    fi; \
+    BUFFERED_ENTRIES="${BUFFER_STATS%% *}"; \
+    WRITTEN_ENTRIES="${BUFFER_STATS##* }"; \
+    HANDOFF_COUNT="$(grep -c 'sys_enter: NR' /workspace/launcher-execve.txt || true)"; \
+    if [ "${HANDOFF_COUNT}" -ne 1 ] || [ "${RAW_EVENT_COUNT}" -ne "$((EVENT_COUNT + 1))" ]; then \
+        echo 'FAIL: syscall event accounting mismatch' >&2; exit 1; \
+    fi; \
+    if [ "${BUFFERED_ENTRIES}" -ne "${WRITTEN_ENTRIES}" ]; then \
+        echo 'FAIL: trace buffer loss detected' >&2; exit 1; \
+    fi; \
+    { \
+        echo '=== Step 1: RV64 cFS Runtime Syscall Discovery (ftrace) ==='; \
+        cat /workspace/trace-run-id.txt; \
+        printf '%-36s: %s\n' 'Target Architecture' 'riscv64 (RV64GC / LP64D)'; \
+        printf '%-36s: %s\n' 'QEMU CPU Model' 'rv64 (F=true, D=true)'; \
+        printf '%-36s: %s\n' 'Kernel FPU Support' 'CONFIG_FPU=y'; \
+        printf '%-36s: %s\n' 'PID 1 Workload' 'core-cpu1 (static cFS)'; \
+        printf '%-36s: %s\n' 'C Library' "${LIBC}"; \
+        printf '%-36s: %s\n' 'User Space Toolchain' "$(cat /workspace/toolchain-source.txt)"; \
+        printf '%-36s: %s\n' 'Toolchain Archive SHA256' "$(cat /workspace/toolchain-sha256.txt)"; \
+        printf '%-36s: %s\n' 'CMAKE_C_FLAGS_INIT' "$(cat /workspace/cfs-cflags.txt)"; \
+        printf '%-36s: %s\n' 'execinfo.h configuration' "$(cat /workspace/execinfo-mode.txt)"; \
+        printf '%-36s: %s\n' 'Host package manifest' '/workspace/build-packages.txt'; \
+        printf '%-36s: %s\n' 'Kernel Tag' "${KERNEL_TAG}"; \
+        printf '%-36s: %s\n' 'cFS Commit' "${CFS_COMMIT}"; \
+        printf '%-36s: %s\n' 'QEMU Version' "$(qemu-system-riscv64 --version | head -n 1)"; \
+        printf '%-36s: %s\n' 'Trace Buffer Size' "${TRACE_BUFFER_SIZE}"; \
+        printf '%-36s: %s\n' 'QEMU Time Mode' 'TCG icount: shift=0,sleep=off'; \
+        printf '%-36s: %s bytes\n' 'Static cFS ELF Size' "$(stat -c%s /workspace/rootfs/init)"; \
+        printf '%-36s: %s\n' 'Runtime Tracepoint' 'raw_syscalls:sys_enter'; \
+        printf '%-36s: %s s\n' 'Guest Trace Window' "${TRACE_GUEST_SECONDS}"; \
+        printf '%-36s: %s s\n' 'Host Watchdog' "${TRACE_HOST_SECONDS}"; \
+        printf '%-36s: %s\n' 'Raw Trace Events' "${RAW_EVENT_COUNT}"; \
+        printf '%-36s: %s\n' 'Launcher execve Excluded' "${HANDOFF_COUNT} (initial PID 1 handoff)"; \
+        printf '%-36s: %s\n' 'cFS Syscall Invocations Captured' "${EVENT_COUNT}"; \
+        printf '%-36s: %s\n' 'Raw Syscall Events' "${RAW_EVENT_COUNT}"; \
+        printf '%-36s: %s\n' 'Launcher Handoff Excluded' "$(wc -l < /workspace/launcher-execve.txt)"; \
+        printf '%-36s: %s/%s\n' 'Trace Buffer Entries/Written' "${BUFFERED_ENTRIES}" "${WRITTEN_ENTRIES}"; \
+        printf '%-36s: %s\n' 'Distinct Syscalls Observed' "$(wc -l < /workspace/cfs-syscalls-used.txt)"; \
+        printf '%-36s: %s\n' 'Task Labels Observed' "$(wc -l < /workspace/cfs-tasks-used.txt)"; \
+        printf '%-36s: %s\n' 'Syscall Entries in RV64 Kernel ABI Table' "$(wc -l < /workspace/syscall-names.txt)"; \
+        printf '%-36s: %s\n' 'Kernel Trace Configuration' 'FTRACE_SYSCALLS=y; FUNCTION_TRACER=n'; \
+        printf '%-36s: %s\n' 'GDB Role' 'abort breakpoint only'; \
+        printf '%-36s: %s\n' 'Raw Syscall Trace' '/workspace/cfs-syscalls.log'; \
+        printf '%-36s: %s\n' 'RV64 Kernel Syscall Map' '/workspace/rv64-observed-kernel-syscalls.tsv'; \
+        printf '%-36s: %s\n' 'Full QEMU Console' '/workspace/qemu-gdb.log'; \
+        echo; \
+        echo 'Distinct Syscalls (number name count):'; \
+        cat /workspace/cfs-syscalls-used.txt; \
+        echo; \
+        echo 'Task Distribution (task count):'; \
+        cat /workspace/cfs-tasks-used.txt; \
+        echo; \
+        echo 'Trace Buffer Statistics:'; \
+        grep -E 'entries-in-buffer|overrun|dropped events' /workspace/cfs-syscalls.log || true; \
+        echo; \
+        echo 'cFS OPERATIONAL validation:'; \
+        grep -aF 'entering OPERATIONAL state' /workspace/qemu-gdb.log; \
+        echo; \
+        echo 'Trace collector validation:'; \
+        grep -aF 'TRACEPOINT_DUMP_COMPLETE' /workspace/qemu-gdb.log; \
+    } > /workspace/metrics.txt; \
+    cat /workspace/metrics.txt
+
+# The default command prints the complete metrics report. On the host, redirect
+# or pipe this output to a file to persist the results outside the image.
+CMD ["cat", "/workspace/metrics.txt"]
