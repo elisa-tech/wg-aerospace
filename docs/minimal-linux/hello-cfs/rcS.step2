@@ -1,0 +1,26 @@
+#!/bin/sh
+mount -t proc     proc     /proc
+mkdir -p /dev/pts
+mount -t devpts   devpts   /dev/pts
+mount -t tmpfs    tmpfs    /tmp
+
+
+echo "###########################"
+echo "# Implemented syscalls     "
+echo "###########################"
+
+awk '$2 ~ /^[Tt]$/ && $3 ~ /^__arm64_sys_/ {sub(/^__arm64_sys_/,"",$3); print "SYSCALL_IMPL " $3}' /proc/kallsyms | sort -u
+
+echo "###########################"
+
+
+echo "###########################"
+echo "# NOT implemented syscalls "
+echo "###########################"
+
+awk '$2 == "W" && $3 ~ /^__arm64_sys_/ {sub(/^__arm64_sys_/,"",$3); print "SYSCALL_NI " $3}' /proc/kallsyms | sort -u
+
+echo "###########################"
+
+poweroff
+
