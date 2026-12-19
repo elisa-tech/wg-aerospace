@@ -272,6 +272,88 @@ intersection contains **42 syscall numbers** observed with all three C libraries
 The rows form a disjoint partition of the 56-syscall union. The common intersection and exclusive
 groups are derived from the observed syscall sets, not from a generic libc syscall list.
 
+#### Per-syscall counts
+
+The following table lists every syscall observed in at least one configuration, sorted by RV64
+syscall number. Counts are kernel syscall-entry events during the 30-second guest trace window. A
+dash (`—`) means that no corresponding syscall-entry event was observed in that run.
+
+<!-- markdownlint-disable MD013 -->
+
+| Nr  | Syscall                  |  musl | uClibc | glibc | Used by            |
+| --- | ------------------------ | ----: | -----: | ----: | ------------------ |
+| 25  | `fcntl`                  |     2 |      2 |     2 | all                |
+| 29  | `ioctl`                  |     1 |      3 |     1 | all                |
+| 34  | `mkdirat`                |     1 |      1 |     1 | all                |
+| 46  | `ftruncate`              |     1 |      1 |     1 | all                |
+| 56  | `openat`                 |     8 |    443 |    11 | all                |
+| 57  | `close`                  |     8 |      8 |     8 | all                |
+| 62  | `lseek`                  |     3 |      3 |     3 | all                |
+| 63  | `read`                   |   475 |    475 |   475 | all                |
+| 64  | `write`                  |    17 |     92 |    40 | all                |
+| 66  | `writev`                 |    23 |      — |     — | musl only          |
+| 72  | `pselect6`               |   532 |    532 |   531 | all                |
+| 78  | `readlinkat`             |     — |      — |     1 | glibc only         |
+| 79  | `newfstatat`             |     6 |      6 |     6 | all                |
+| 96  | `set_tid_address`        |     1 |      1 |     1 | all                |
+| 98  | `futex`                  |   893 |    952 |   944 | all                |
+| 99  | `set_robust_list`        |     — |     15 |    15 | uClibc, glibc only |
+| 101 | `nanosleep`              |     1 |      — |     — | musl only          |
+| 107 | `timer_create`           |     1 |      1 |     1 | all                |
+| 110 | `timer_settime`          |     1 |      1 |     1 | all                |
+| 113 | `clock_gettime`          |     — |  2,772 |     — | uClibc only        |
+| 114 | `clock_getres`           |     1 |      1 |     — | musl, uClibc only  |
+| 115 | `clock_nanosleep`        |    50 |     51 |    52 | all                |
+| 119 | `sched_setscheduler`     |    15 |     15 |    15 | all                |
+| 120 | `sched_getscheduler`     |     1 |      1 |     1 | all                |
+| 121 | `sched_getparam`         |     1 |      1 |     1 | all                |
+| 122 | `sched_setaffinity`      |     5 |      5 |     5 | all                |
+| 123 | `sched_getaffinity`      |     1 |      1 |     1 | all                |
+| 125 | `sched_get_priority_max` |     2 |     30 |    16 | all                |
+| 126 | `sched_get_priority_min` |     2 |     30 |    16 | all                |
+| 134 | `rt_sigaction`           |    15 |     18 |    16 | all                |
+| 135 | `rt_sigprocmask`         |    50 |      3 |    45 | all                |
+| 137 | `rt_sigtimedwait`        | 3,003 |  3,003 | 3,003 | all                |
+| 167 | `prctl`                  |    12 |     12 |    12 | all                |
+| 172 | `getpid`                 |    10 |     24 |    10 | all                |
+| 175 | `geteuid`                |     3 |      3 |     3 | all                |
+| 177 | `getegid`                |     1 |      1 |     1 | all                |
+| 180 | `mq_open`                |    10 |     10 |    10 | all                |
+| 181 | `mq_unlink`              |    10 |     10 |    10 | all                |
+| 182 | `mq_timedsend`           |   230 |    230 |   225 | all                |
+| 183 | `mq_timedreceive`        | 1,588 |  1,588 | 1,580 | all                |
+| 194 | `shmget`                 |     3 |      3 |     3 | all                |
+| 196 | `shmat`                  |     3 |      3 |     3 | all                |
+| 198 | `socket`                 |     1 |      1 |     1 | all                |
+| 200 | `bind`                   |     1 |      1 |     1 | all                |
+| 208 | `setsockopt`             |     1 |      1 |     1 | all                |
+| 214 | `brk`                    |     2 |      5 |     5 | all                |
+| 215 | `munmap`                 |     — |      — |     3 | glibc only         |
+| 220 | `clone`                  |    14 |     14 |     — | musl, uClibc only  |
+| 222 | `mmap`                   |    17 |     15 |    17 | all                |
+| 226 | `mprotect`               |    14 |     14 |    17 | all                |
+| 233 | `madvise`                |     — |      — |     1 | glibc only         |
+| 258 | `riscv_hwprobe`          |     — |      — |    14 | glibc only         |
+| 261 | `prlimit64`              |     — |      1 |     2 | uClibc, glibc only |
+| 278 | `getrandom`              |     — |      — |     2 | glibc only         |
+| 293 | `rseq`                   |     — |      — |     1 | glibc only         |
+| 435 | `clone3`                 |     — |      — |    14 | glibc only         |
+
+<!-- markdownlint-enable MD013 -->
+
+The columns sum to 7,040, 10,403 and 7,149 invocations for musl, uClibc and glibc, respectively,
+matching the metrics reports. The observed sets contain 46, 47 and 51 syscalls; their union contains
+56 syscalls and their intersection contains 42.
+
+The trace records kernel syscall-entry events, not userspace libc API calls. Calls serviced by the
+vDSO do not enter the kernel and therefore do not appear at `raw_syscalls:sys_enter`. The zero
+`clock_gettime` counts for musl and glibc therefore mean that no corresponding kernel syscall entry
+was observed; they do not prove that the API was unused. The libc and vDSO dispatch paths should be
+checked before interpreting an absent syscall as an unused API.
+
+Invocation counts also depend on the traced execution window and runtime activity. They are workload
+observations, not standalone performance measurements.
+
 ### Static ELF size comparison
 
 musl produced the smallest static cFS ELF in this build:
