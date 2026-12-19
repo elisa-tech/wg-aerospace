@@ -289,7 +289,7 @@ RUN set -eu; \
 # hello-cfs directory was unused and caused unrelated documentation/source
 # edits to invalidate this image layer.
 COPY docs/minimal-linux/hello-cfs/rv64/rv64-trace-init.c /workspace/rv64-trace-init.c
-COPY docs/minimal-linux/hello-cfs/rv64/rv64-syscall-map.py /workspace/rv64-syscall-map.py
+COPY docs/minimal-linux/hello-cfs/rv64/rv64_syscall_map.py /workspace/rv64_syscall_map.py
 
 WORKDIR /workspace
 
@@ -481,7 +481,7 @@ RUN set -eu; \
     if [ "${BUFFERED_ENTRIES}" -ne "${WRITTEN_ENTRIES}" ]; then \
         echo "FAIL: ftrace buffer loss detected (${BUFFERED_ENTRIES}/${WRITTEN_ENTRIES})" >&2; exit 1; \
     fi; \
-    python3 /workspace/rv64-syscall-map.py \
+    python3 /workspace/rv64_syscall_map.py \
         --kernel-root /workspace/linux \
         --trace /workspace/cfs-syscalls-cfs.log \
         --output-dir /workspace \

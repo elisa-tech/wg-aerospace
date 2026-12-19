@@ -21,7 +21,7 @@ The experiment has two stages:
 | cFS                | `1ca3a956d05348d2dce22447fa5eda74ddd89a55`       |
 | Linux              | `v7.3-rc5`                                       |
 | Architecture / ABI | RISC-V `RV64GC`, `LP64D`                         |
-| QEMU               | `8.2.2`, `virt`, one hart, 512 MiB               |
+| QEMU               | `8.2.2`, `virt`, one hardware thread, 512 MiB    |
 | Firmware           | OpenSBI `fw_dynamic`                             |
 | Build environment  | Ubuntu 24.04, x86_64 build host                  |
 | Bootlin toolchains | Stable `2026.08-1`, GCC `15.3.0`                 |
@@ -65,8 +65,8 @@ Build and tracing files:
 
 - `Dockerfile.step1-cfs-prune-riscv`
 - `rv64-trace-init.c`
-- `rv64-syscall-map.py`
-- `rv64-compare-syscalls.py`
+- `rv64_syscall_map.py`
+- `rv64_compare_syscalls.py`
 - `export-rv64-results.sh`
 
 Step 1 enables the Linux `raw_syscalls:sys_enter` tracepoint and records syscall entry events for
@@ -190,7 +190,7 @@ syscall-number/name/count files:
 
 ```bash
 cd ~/wg-aerospace
-python3 docs/minimal-linux/hello-cfs/rv64/rv64-compare-syscalls.py \
+python3 docs/minimal-linux/hello-cfs/rv64/rv64_compare_syscalls.py \
     --results-dir results/rv64 \
     --output results/rv64/syscall-set-comparison.txt
 ```
