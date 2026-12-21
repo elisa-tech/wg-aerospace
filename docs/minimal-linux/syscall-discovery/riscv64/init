@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+
+set -eu
+
+PATH=/bin
+export PATH
+
+/bin/busybox mount -t proc proc /proc
+printf '\nSYSCALL_KALLSYMS_BEGIN\n'
+/bin/busybox cat /proc/kallsyms
+printf 'SYSCALL_KALLSYMS_END\n'
+/bin/busybox sync
+/bin/busybox poweroff -f
+
+while :; do
+    /bin/busybox sleep 1
+done
