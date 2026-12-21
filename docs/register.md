@@ -67,6 +67,7 @@ This document register shall help to find the information you are looking for. D
 - [Hello cFS (minimization applied to NASA cFS)](./minimal-linux/HelloCFS.md)
   - [Hello cFS Artifacts & Dockerfiles](./minimal-linux/hello-cfs/README.md)
     - [RV64 Step 0 baseline](./minimal-linux/hello-cfs/rv64/README.md)
+- [Linux syscall discovery (native RV64)](./minimal-linux/syscall-discovery/riscv64/README.md)
 - [Minimal Kernel Config Analysis (vs Boeing/LFSCS configs)](./minimal-linux/KernelConfigAnalysis.md)
 - [Measuring Linux Kernel Complexity](./minimal-linux/KernelComplexity.md)
 - [Certification Progression](./minimal-linux/CertificationProgression.md)

@@ -4,3 +4,11 @@ version = 1
 [[annotations]]
 path = "**/*"
 SPDX-FileCopyrightText = "See Contributing.md#Copyright"
+
+[[annotations]]
+path = [
+  "docs/minimal-linux/syscall-discovery/riscv64/kernel.config.baseline",
+  "docs/minimal-linux/syscall-discovery/riscv64/results/v7.3-rc5/enabled-syscalls.txt",
+]
+SPDX-FileCopyrightText = "See Contributing.md#Copyright"
+SPDX-License-Identifier = "MIT"
