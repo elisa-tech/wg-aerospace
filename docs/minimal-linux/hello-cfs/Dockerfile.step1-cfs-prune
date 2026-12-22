@@ -144,6 +144,8 @@ RUN make tinyconfig \
 # GCC, so those results are not directly comparable to x86_64 runs). musl/uclibc
 # fail there rather than silently falling back. The toolchain used is recorded in
 # /workspace/toolchain-source.txt.
+# If a Bootlin sysroot lacks execinfo.h, the compatibility header stubs
+# backtrace(): it returns zero frames.
 # Declared after the kernel build so changing LIBC does not rebuild the kernel.
 ARG LIBC=musl
 RUN case "${LIBC}" in \

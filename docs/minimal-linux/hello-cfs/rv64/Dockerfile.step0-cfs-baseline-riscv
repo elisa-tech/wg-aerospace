@@ -60,6 +60,7 @@ WORKDIR /workspace
 
 # Bootlin's prebuilt toolchains are x86_64-hosted. The LP64D ABI matches the
 # riscv64-lp64d toolchain and the RV64GC CPU used by QEMU's virt machine.
+# The compatibility header stubs backtrace(): it returns zero frames.
 RUN test "$(uname -m)" = "x86_64" \
     || { echo "The Bootlin RV64 toolchain requires an x86_64 build host" >&2; exit 1; } \
     && mkdir -p /opt/riscv64-toolchain \

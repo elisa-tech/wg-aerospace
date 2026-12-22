@@ -55,6 +55,7 @@ WORKDIR /workspace
 # Install Bootlin aarch64 musl toolchain on x86_64 hosts for static linking without
 # LGPL static-linking constraints; on non-x86_64 hosts, CMake falls back to the
 # Ubuntu aarch64 toolchain installed via apt.
+# The Bootlin compatibility header stubs backtrace(): it returns zero frames.
 RUN mkdir -p /opt/aarch64-toolchain \
     && if [ "$(uname -m)" = "x86_64" ]; then \
         wget -q -O /tmp/musl-toolchain.tar.xz "${BOOTLIN_MUSL_URL}" \

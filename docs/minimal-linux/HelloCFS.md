@@ -10,6 +10,10 @@ System (cFS), following the methodology established in [Hello Init (Practice)](.
 It provides the initial baseline, syscall discovery, and observation tables for
 evaluating cFS directly as PID 1 in a minimal Linux environment.
 
+This analysis targets ARM64. For the separate RV64 analysis, see
+[Hello cFS: RV64](./HelloCFS-RV64.md); for a comparison of the recorded
+baselines, see [Architecture comparison](./HelloCFS-ArchitectureComparison.md).
+
 ## Table of Contents
 
 - [Hello cFS (Flight Workload)](#hello-cfs-flight-workload)
