@@ -1,0 +1,167 @@
+# SPDX-License-Identifier: CC-BY-SA-4.0
+# Hello cFS - Step 1: Syscall Discovery via QEMU GDB Stub
+#
+# This Dockerfile applies the non-intrusive syscall tracing method of
+# docs/minimal-linux/hello-init/Dockerfile.gdb-stub-tracing (see the
+# "Tracing a minimal user space" scenario in
+# Documentation/admin-guide/workload-tracing.rst)
+# - Builds the same kernel as Step 0 and a static cFS (core-cpu1) linked against
+#   the C library selected with --build-arg LIBC=musl|uclibc|glibc (default musl).
+#   The kernel is independent of LIBC, so its layers are cached and shared by all
+#   three scenarios; only the toolchain and later layers are rebuilt per LIBC.
+
+
+ARG BASE_IMAGE=ubuntu:24.04
+FROM ${BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install cross-compilation toolchain, QEMU emulator, and build dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    file \
+    gcc-aarch64-linux-gnu \
+    g++-aarch64-linux-gnu \
+    binutils-aarch64-linux-gnu \
+    libc6-dev-arm64-cross \
+    cmake \
+    bison \
+    flex \
+    libssl-dev \
+    libelf-dev \
+    bc \
+    make \
+    git \
+    cpio \
+    qemu-system-arm \
+    ipxe-qemu \
+    cloc \
+    python3 \
+    wget \
+    vim \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pinned kernel, SLOC helper, busybox provenance anchors
+ARG KERNEL_REPO=https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux-stable.git
+ARG KERNEL_TAG=v7.3-rc5
+ARG SLOC_HELPER_URL=https://raw.githubusercontent.com/matthew-l-weber/linux/398a7781b2ddd81b8fcf809a019209a32c883c8d/scripts/kernel-sloc
+ARG SLOC_HELPER_SHA256=4f83ebd27759f6bff2d696260e665849575d1b31a5940676a57140f8c94e4f40
+ARG BUSYBOX_URL=https://busybox.net/downloads/busybox-1.38.0.tar.bz2
+ARG BUSYBOX_SHA256=34f9ea6ff8636f2c9241153b9114eefa9e65674a45318ae1ef95bb5f31c53bb2
+
+WORKDIR /workspace
+
+# Retrieve and install kernel-sloc globally
+RUN wget -q -O /usr/local/bin/kernel-sloc "${SLOC_HELPER_URL}" \
+    && printf "%s  %s\n" "${SLOC_HELPER_SHA256}" /usr/local/bin/kernel-sloc | sha256sum -c - \
+    && chmod 0755 /usr/local/bin/kernel-sloc \
+    && git config --global --add safe.directory '*'
+
+# ------------------------------------------------------------------------------
+# Source Checkouts / download
+# ------------------------------------------------------------------------------
+# 1. Shallow clone target kernel release into workspace
+RUN git clone --depth 1 --branch "${KERNEL_TAG}" "${KERNEL_REPO}" linux
+
+WORKDIR /workspace/linux
+RUN mkdir -p scripts && ln -sf /usr/local/bin/kernel-sloc scripts/kernel-sloc
+
+# 2. Dowload busybox source archiv
+WORKDIR /workspace
+RUN wget -q "${BUSYBOX_URL}" \
+    && printf "%s  %s\n" "${BUSYBOX_SHA256}" $(basename ${BUSYBOX_URL}) | sha256sum -c - \
+    && mkdir busybox \
+    && tar -xf busybox-1.38.0.tar.bz2 -C busybox --strip-components=1
+
+ENV ARCH=arm64
+ENV CROSS_COMPILE=aarch64-linux-gnu-
+
+# ------------------------------------------------------------------------------
+# Configure & Build Kernel Baseline for cFS
+# ------------------------------------------------------------------------------
+# Documented Kconfig additions above tinyconfig required for NASA cFS PID 1 boot:
+# - PRINTK, TTY, SERIAL_AMBA_PL011, SERIAL_AMBA_PL011_CONSOLE: QEMU virt UART console output
+# - BINFMT_ELF, BLK_DEV_INITRD: execute ELF PID 1 (/init) from cpio initramfs
+# - FUTEX, RT_MUTEXES (selects FUTEX_PI): required by OS_Posix_TableMutex_Init()
+#   which initializes OSAL table mutexes with PTHREAD_PRIO_INHERIT (FUTEX_LOCK_PI)
+# - POSIX_TIMERS: required by cFS OSAL/PSP timebase_posix_clock (clock_gettime / timer_create)
+# - POSIX_MQUEUE: required by cFS OSAL message queues (mq_open / mq_send / mq_receive)
+# - SHMEM, TMPFS, SYSVIPC: required by CFE_PSP (shmget/shmat for CDS, Reset, and User
+#   Reserved shared memory segments) and OSAL volatile volume backing (/tmp)
+# - NET, INET: required by cFS CI_LAB / TO_LAB UDP command and telemetry sockets
+# - PROC_FS, KALLSYMS: used to gather in kernel configured syscalls
+WORKDIR /workspace/linux
+RUN make tinyconfig \
+    && ./scripts/config \
+       -e PRINTK -e TTY -e SERIAL_AMBA_PL011 -e SERIAL_AMBA_PL011_CONSOLE \
+       -e BINFMT_ELF -e BLK_DEV_INITRD -d MODULES \
+       -e FUTEX -e RT_MUTEXES \
+       -e POSIX_TIMERS -e POSIX_MQUEUE \
+       -e SHMEM -e TMPFS -e SYSVIPC \
+       -e NET -e INET \
+       -d DEBUG_INFO_NONE \
+       -e DEBUG_KERNEL -e DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT \
+       -d DEBUG_INFO_BTF -d DEBUG_INFO_SPLIT \
+       -e PROC_FS -e KALLSYMS \
+    && make olddefconfig \
+    && make -j"$(nproc)" Image Image.gz
+
+
+# ------------------------------------------------------------------------------
+# Configure and build Busybox for initramfs
+# ------------------------------------------------------------------------------
+#
+# make defconfig - Create the maximum "sane" configuration. (https://busybox.net/FAQ.html#configure)
+# Disable CONFIG_TC to fix a build issue (https://lists.busybox.net/pipermail/busybox-cvs/2024-January/041752.html)
+# Set CONFIG_STATIC for a statically linked binary
+# Set CONFIG_PREFIX to match our installation path
+WORKDIR /workspace/busybox
+RUN make defconfig \
+    && sed -i -e 's/^CONFIG_TC=y/# CONFIG_TC is not set/' .config \
+    && sed -i -e 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config \
+    && sed -i -e 's#^CONFIG_PREFIX="./_install"#CONFIG_PREFIX="/workspace/rootfs/"#' .config \
+    && make oldconfig \
+    && make -j"$(nproc)" install
+
+# ------------------------------------------------------------------------------
+# Stage Static Busybox & Tools into Initramfs
+# ------------------------------------------------------------------------------
+COPY docs/minimal-linux/hello-cfs /workspace/src
+COPY docs/minimal-linux/hello-cfs/rcS.step2 /workspace/rootfs/etc/init.d/rcS
+WORKDIR /workspace
+RUN mkdir -p rootfs/proc \
+    && ( cd rootfs && find . | cpio -o -H newc ) | gzip > initramfs-cfs.cpio.gz
+
+# ------------------------------------------------------------------------------
+# Measure Metrics & Generate Summary Report
+# ------------------------------------------------------------------------------
+WORKDIR /workspace
+RUN cd /workspace/linux \
+    && CROSS_COMPILE=aarch64-linux-gnu- /usr/local/bin/kernel-sloc --report linked.json dwarf vmlinux > sloc-dwarf.txt \
+    && ( python3 scripts/clang-tools/gen_compile_commands.py || true ) \
+    && ( /usr/local/bin/kernel-sloc --report compiled.json kernel . > sloc-compiled.txt || true ) \
+    && { \
+        echo "=== Step 2: Baseline Metrics ==="; \
+        printf "%-32s: %s\n" "Initramfs archive size" "$(stat -c%s /workspace/initramfs-cfs.cpio.gz) bytes"; \
+        printf "%-32s: %s\n" "Kernel DWARF Linked SLOC" "$(cat /workspace/linux/sloc-dwarf.txt) lines"; \
+        printf "%-32s: %s\n" "Kernel Compiled Source SLOC" "$(cat /workspace/linux/sloc-compiled.txt 2>/dev/null || echo 'N/A') lines"; \
+        printf "%-32s: %s\n" "Raw kernel Image size" "$(stat -c%s /workspace/linux/arch/arm64/boot/Image) bytes"; \
+        printf "%-32s: %s\n" "Compressed Image.gz size" "$(stat -c%s /workspace/linux/arch/arm64/boot/Image.gz) bytes"; \
+    } | tee /workspace/metrics.txt
+
+# ------------------------------------------------------------------------------
+# Boot Kernel in QEMU Emulation / collect & filter output
+# ------------------------------------------------------------------------------
+WORKDIR /workspace
+
+RUN qemu-system-aarch64 -machine virt -cpu cortex-a57 -nographic \
+     -kernel /workspace/linux/arch/arm64/boot/Image  -initrd /workspace/initramfs-cfs.cpio.gz \
+     -append "console=ttyAMA0" | tee /workspace/qemu-boot.log
+
+RUN (echo "# Implemented syscalls, extracted from /proc/kallsyms" ; awk '$1 == "SYSCALL_IMPL" { sub(/\r/,"",$2); print $2 }' qemu-boot.log ) > syscalls_impl.txt
+RUN (echo "# Not implemented syscalls, extracted from /proc/kallsyms" ; awk '$1 == "SYSCALL_NI" { sub(/\r/,"",$2); print $2 }' qemu-boot.log ) > syscalls_ni.txt
+
+CMD ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a57", "-nographic", \
+     "-kernel", "/workspace/linux/arch/arm64/boot/Image", "-initrd", "/workspace/initramfs-cfs.cpio.gz", \
+     "-append", "console=ttyAMA0"]
